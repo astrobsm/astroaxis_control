@@ -287,6 +287,15 @@ $backendFiles = @(
     'backend/app/services/customer_timeline.py',
     'backend/app/api/customer_timeline.py',
 
+    'backend/alembic/versions/v1023456789u_payments.py',
+
+    # Payments. main.py registers paystack_webhook in the PUBLIC block, so it
+    # must ship with main.py or the callback URL 404s.
+    'backend/app/services/paystack.py',
+    'backend/app/services/payments.py',
+    'backend/app/api/payments_api.py',
+    'backend/app/api/paystack_webhook.py',
+
     'backend/requirements.txt'
 )
 

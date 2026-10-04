@@ -92,7 +92,7 @@ async def health():
 
 # Import and include API routers (no COM/Oracle dependencies)
 try:
-    from app.api import staff, attendance, products, raw_materials, stock, warehouses, production, sales, stock_management, bom, settings, auth, permissions, financial, bulk_upload, notifications, production_consumables, machines_equipment, production_completions, marketing, hr_customercare, payment_tracking, procurement, logistics, warehouse_transfers, returns, damaged_transfers, receive_transfers, legacy_debts, communication, sop, public_orders, production_tasks, profits, announcements, radio, geo, regulatory, wifi, accounting, payroll, assets, budgeting, tax, maintenance, dashboard, costs, settlements, wallet, calls, telephony_webhook, geography, distributors, portal, batches, downstream, performance, inbox, command_centre, recalls, security_review, meetings, field, opportunities, customer_dedupe, messaging, quotations, staff_engagement, reservations, delivery, customer_timeline
+    from app.api import staff, attendance, products, raw_materials, stock, warehouses, production, sales, stock_management, bom, settings, auth, permissions, financial, bulk_upload, notifications, production_consumables, machines_equipment, production_completions, marketing, hr_customercare, payment_tracking, procurement, logistics, warehouse_transfers, returns, damaged_transfers, receive_transfers, legacy_debts, communication, sop, public_orders, production_tasks, profits, announcements, radio, geo, regulatory, wifi, accounting, payroll, assets, budgeting, tax, maintenance, dashboard, costs, settlements, wallet, calls, telephony_webhook, geography, distributors, portal, batches, downstream, performance, inbox, command_centre, recalls, security_review, meetings, field, opportunities, customer_dedupe, messaging, quotations, staff_engagement, reservations, delivery, customer_timeline, payments_api, paystack_webhook
     
     from fastapi import Depends
     from app.api.auth import require_authenticated_user, require_admin
@@ -128,6 +128,10 @@ try:
     app.include_router(wifi.router)
     app.include_router(profits.router)
     app.include_router(telephony_webhook.router)
+    # paystack_webhook: a payment provider cannot hold a session token,
+    # so the credential is a secret in the URL path. Registered here
+    # WITHOUT the bearer dependency, deliberately and visibly.
+    app.include_router(paystack_webhook.router)
     app.include_router(portal.router)
     # field: distributor marketers, with accounts of their own. NOT public --
     # every route but sign-in and invite-registration requires a field token,
@@ -144,7 +148,7 @@ try:
         batches, downstream, performance, inbox, command_centre,
         recalls, security_review, meetings, opportunities, customer_dedupe,
         messaging, quotations, staff_engagement, reservations, delivery,
-        customer_timeline,
+        customer_timeline, payments_api,
         staff, products, raw_materials, stock, warehouses, production, sales,
         stock_management, bom, settings, bulk_upload, notifications,
         production_consumables, machines_equipment, production_completions,
