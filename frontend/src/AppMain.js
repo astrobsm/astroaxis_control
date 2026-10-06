@@ -23,6 +23,7 @@ import PayrollDesk from './PayrollDesk';
 import Opportunities from './Opportunities';
 import Quotations from './Quotations';
 import DeliveryDesk from './DeliveryDesk';
+import ConversationInbox from './ConversationInbox';
 import { HideStaffControl, HiddenBadge, HiddenStaffPanel, UserStaffLinks } from './StaffVisibility';
 import StaffEngagement from './StaffEngagement';
 // Lazy: the meeting module pulls in the conference UI, and most users
@@ -3305,6 +3306,7 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
        ['calls','Make a Call','comms'],['callTracking','Call Tracking','trendup'],
      ]],
      ['Distribution Network', [
+       ['inboxConversations','Customer Conversations','comms'],
        ['opportunities','Who to Contact','trendup'],
        ['quotations','Quotations','doc'],
        ['deliveryDesk','Delivery Desk','truck'],
@@ -9293,6 +9295,19 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
      book. Nothing here is stored and nothing is sent. */}
  {/* The aftermath of a delivery: runs nobody closed, and goods that came
      back from a failed drop and are missing from stock. */}
+ {/* Customer Conversations: who is answering each customer right now. */}
+ {activeModule === 'inboxConversations' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Customer Conversations</h2>
+ </div>
+ </div>
+ <ConversationInbox notify={notify} />
+ </div>
+ )}
+
  {activeModule === 'deliveryDesk' && (
  <div className="module-content">
  <div className="module-header">
