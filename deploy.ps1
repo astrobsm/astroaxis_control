@@ -301,6 +301,11 @@ $backendFiles = @(
     'backend/app/services/conversations.py',
     'backend/app/api/conversations.py',
 
+    # WhatsApp Cloud API: the provider adapter and the inbound webhook.
+    'backend/alembic/versions/x1023456789w_whatsapp.py',
+    'backend/app/services/whatsapp.py',
+    'backend/app/api/whatsapp_webhook.py',
+
     'backend/requirements.txt'
 )
 

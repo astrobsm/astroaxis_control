@@ -239,6 +239,17 @@ async def record_inbound(
     (the provider webhook) does not decide that; it only reports what
     arrived.
     """
+    # Meta echoes messages sent FROM the business number back through the same
+    # webhook -- a rep replying in the WhatsApp app on the office phone arrives
+    # here looking like inbound traffic. Filing that as the customer speaking
+    # would put the company's own words in their mouth, and could have the
+    # agent answer its own sales rep.
+    own = await msg.get_setting(session, "COMPANY_WHATSAPP_NUMBER", None)
+    if own and msg.normalise_msisdn(peer_address) == own:
+        return {"conversation_id": None, "duplicate": False,
+                "ai_may_reply": False, "ignored": "own_number",
+                "detail": "This is the company's own number, not a customer."}
+
     conv = await ensure_open(session, channel=channel,
                              peer_address=peer_address,
                              display_name=display_name)
@@ -369,6 +380,38 @@ async def post_ai_reply(
     return {"sent": True, "message_id": str(mid)}
 
 
+async def record_delivery(
+    session: AsyncSession, *, provider_message_id: str, status: str,
+    error: Optional[str] = None,
+) -> int:
+    """File a delivery receipt against a message this system sent.
+
+    Returns how many rows were touched, which is 0 for a receipt about a
+    message we have no record of -- normal, not an error: receipts arrive for
+    template sends made from Meta's own console too.
+
+    Status only ever moves forward. Meta does not guarantee the order of
+    `sent`, `delivered` and `read`, and without this a `read` receipt
+    overtaken by a late `delivered` would make a message staff watched the
+    customer open go backwards on screen.
+    """
+    rank = {"SENT": 1, "DELIVERED": 2, "READ": 3, "FAILED": 4}
+    if status not in rank:
+        return 0
+    result = await session.execute(
+        text("""UPDATE conversation_messages
+                   SET delivery_status = :s,
+                       failed_reason = COALESCE(:e, failed_reason)
+                 WHERE provider_message_id = :p
+                   AND (delivery_status IS NULL
+                        OR CASE delivery_status
+                             WHEN 'SENT' THEN 1 WHEN 'DELIVERED' THEN 2
+                             WHEN 'READ' THEN 3 WHEN 'FAILED' THEN 4
+                             ELSE 0 END < :r)"""),
+        {"s": status, "e": error, "p": provider_message_id, "r": rank[status]})
+    return result.rowcount or 0
+
+
 # ---------------------------------------------------------------------------
 # Handover
 # ---------------------------------------------------------------------------
@@ -496,6 +539,74 @@ async def send_as_staff(
         out["detail"] = ("You have taken over this conversation. The agent "
                          "will not reply while you hold it.")
     return out
+
+
+async def deliver(session: AsyncSession, *, message_id: UUID) -> dict:
+    """Hand an already-recorded outbound message to WhatsApp.
+
+    CALLED AFTER THE MESSAGE IS COMMITTED, DELIBERATELY
+    ==================================================
+    Record first, then send. The two orderings fail differently and only one
+    of them is recoverable:
+
+      record then send -- a send that fails leaves a visible row marked
+                          undelivered, which staff can see and retry
+      send then record -- a record that fails leaves a message the customer
+                          received and this system has never heard of
+
+    The second is invisible, and invisible is the one that hurts. So the
+    message exists in the transcript before it exists at Meta, and its
+    delivery status is corrected afterwards.
+    """
+    row = (await session.execute(
+        text("""SELECT m.id, m.body, m.delivery_status, c.peer_address,
+                       c.channel
+                  FROM conversation_messages m
+                  JOIN conversations c ON c.id = m.conversation_id
+                 WHERE m.id = :i"""),
+        {"i": str(message_id)})).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    if row["delivery_status"] in ("SENT", "DELIVERED", "READ"):
+        return {"sent": True, "detail": "Already delivered."}
+
+    from app.services import whatsapp  # imported here: optional dependency
+
+    if row["channel"] != "WHATSAPP":
+        return {"sent": False, "detail": f"{row['channel']} is not wired up."}
+
+    if not whatsapp.configured():
+        # Said loudly rather than silently queued. A rep who believes they
+        # answered a customer, and did not, is the worst outcome here.
+        await session.execute(
+            text("""UPDATE conversation_messages
+                       SET delivery_status = 'FAILED', failed_reason = :r
+                     WHERE id = :i"""),
+            {"i": str(message_id),
+             "r": ("WhatsApp is not connected yet, so this was NOT sent to "
+                   "the customer. It is saved here only.")})
+        return {"sent": False, "detail":
+                ("Saved, but NOT sent: WhatsApp is not connected on this "
+                 "server yet. The customer has not seen this.")}
+
+    try:
+        result = await whatsapp.send_text(to=row["peer_address"],
+                                          body=row["body"])
+    except HTTPException as exc:
+        await session.execute(
+            text("""UPDATE conversation_messages
+                       SET delivery_status = 'FAILED', failed_reason = :r
+                     WHERE id = :i"""),
+            {"i": str(message_id), "r": str(exc.detail)})
+        return {"sent": False, "detail": str(exc.detail)}
+
+    await session.execute(
+        text("""UPDATE conversation_messages
+                   SET delivery_status = 'SENT', provider_message_id = :p,
+                       failed_reason = NULL
+                 WHERE id = :i"""),
+        {"i": str(message_id), "p": result.get("provider_message_id")})
+    return {"sent": True, "provider_message_id": result.get("provider_message_id")}
 
 
 async def close(session: AsyncSession, *, conversation_id: UUID, actor,

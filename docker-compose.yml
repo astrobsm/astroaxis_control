@@ -76,6 +76,20 @@ services:
       PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
       PAYSTACK_PUBLIC_KEY: ${PAYSTACK_PUBLIC_KEY:-}
       PAYSTACK_WEBHOOK_PATH: ${PAYSTACK_WEBHOOK_PATH:-}
+
+      # WhatsApp Cloud API, for the company number +234 902 872 4839.
+      # All blank until Meta onboarding is done; the code reports "not
+      # connected" rather than pretending a message was sent.
+      #   ACCESS_TOKEN     a permanent System User token, not the 24h one
+      #   PHONE_NUMBER_ID  issued by Meta for the number, NOT the number
+      #   APP_SECRET       signs every inbound delivery (X-Hub-Signature-256)
+      #   VERIFY_TOKEN     used once, when the webhook URL is registered
+      #   WEBHOOK_PATH     a long random secret; this URL is a password
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_WEBHOOK_PATH: ${WHATSAPP_WEBHOOK_PATH:-}
     depends_on:
       db:
         condition: service_healthy

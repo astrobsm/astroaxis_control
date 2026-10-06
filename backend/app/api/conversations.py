@@ -69,12 +69,20 @@ async def send(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(require_distribution_access),
 ):
-    """Reply as yourself. Takes the thread over if the agent was holding it."""
+    """Reply as yourself. Takes the thread over if the agent was holding it.
+
+    The message is committed to the transcript BEFORE it is handed to
+    WhatsApp, so a provider failure leaves a visible undelivered message
+    rather than one the customer received and this system never recorded.
+    """
     result = await svc.send_as_staff(
         session, conversation_id=conversation_id, body=payload.body,
         actor=user)
     await session.commit()
-    return result
+
+    delivery = await svc.deliver(session, message_id=result["message_id"])
+    await session.commit()
+    return result | {"delivery": delivery}
 
 
 @router.post('/{conversation_id}/take-over')
