@@ -296,6 +296,11 @@ $backendFiles = @(
     'backend/app/api/payments_api.py',
     'backend/app/api/paystack_webhook.py',
 
+    # Conversations: the shared inbox and staff takeover.
+    'backend/alembic/versions/w1023456789v_conversations.py',
+    'backend/app/services/conversations.py',
+    'backend/app/api/conversations.py',
+
     'backend/requirements.txt'
 )
 
