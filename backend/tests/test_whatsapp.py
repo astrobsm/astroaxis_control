@@ -122,6 +122,7 @@ async def db():
         c.commit()
         _apply(c, "w1023456789v_conversations.py")
         _apply(c, "x1023456789w_whatsapp.py")
+        _apply(c, "y1023456789x_whatsapp_number.py")
         c.execute(text("UPDATE app_settings SET value = 'true' "
                        " WHERE key IN ('AI_AGENT_ENABLED',"
                        "               'OUTBOUND_MESSAGING_ENABLED')"))
@@ -256,7 +257,7 @@ async def test_our_own_number_is_not_filed_as_a_customer(db):
     their mouth, and could have the agent answer its own sales rep.
     """
     result = await convo.record_inbound(
-        db, channel="WHATSAPP", peer_address="+2349028724839",
+        db, channel="WHATSAPP", peer_address="+2349166158640",
         body="Thanks, we will deliver tomorrow.",
         provider_message_id="wamid.own")
     assert result.get("ignored") == "own_number"
@@ -280,7 +281,7 @@ async def test_the_company_number_is_seeded_normalised(db):
     value = (await db.execute(text(
         "SELECT value FROM app_settings WHERE key = 'COMPANY_WHATSAPP_NUMBER'"
     ))).scalar()
-    assert value == "2349028724839"
+    assert value == "2349166158640"
 
 
 # ---------------------------------------------------------------------------

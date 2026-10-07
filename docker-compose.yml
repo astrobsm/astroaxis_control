@@ -77,7 +77,7 @@ services:
       PAYSTACK_PUBLIC_KEY: ${PAYSTACK_PUBLIC_KEY:-}
       PAYSTACK_WEBHOOK_PATH: ${PAYSTACK_WEBHOOK_PATH:-}
 
-      # WhatsApp Cloud API, for the company number +234 902 872 4839.
+      # WhatsApp Cloud API, for the company number +234 916 615 8640.
       # All blank until Meta onboarding is done; the code reports "not
       # connected" rather than pretending a message was sent.
       #   ACCESS_TOKEN     a permanent System User token, not the 24h one

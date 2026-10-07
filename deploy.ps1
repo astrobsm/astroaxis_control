@@ -305,6 +305,7 @@ $backendFiles = @(
     'backend/alembic/versions/x1023456789w_whatsapp.py',
     'backend/app/services/whatsapp.py',
     'backend/app/api/whatsapp_webhook.py',
+    'backend/alembic/versions/y1023456789x_whatsapp_number.py',
 
     'backend/requirements.txt'
 )

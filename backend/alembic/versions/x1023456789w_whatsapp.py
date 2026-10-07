@@ -29,7 +29,7 @@ depends_on = None
 # Normalised the way `messaging.normalise_msisdn` normalises everything else,
 # so a comparison against an inbound `from` field matches without special
 # cases: country code, no plus, no leading zero.
-COMPANY_NUMBER = '2349028724839'
+COMPANY_NUMBER = '2349166158640'
 
 
 def upgrade():
