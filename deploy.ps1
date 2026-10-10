@@ -328,6 +328,7 @@ $backendFiles = @(
     # Factory consumables: classification, units, reorder logic.
     'backend/alembic/versions/g2023456789f_consumables.py',
     'backend/app/services/consumables.py',
+    'backend/app/api/consumables.py',
 
     'backend/requirements.txt'
 )

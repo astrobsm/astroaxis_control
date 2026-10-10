@@ -27,6 +27,7 @@ import ConversationInbox from './ConversationInbox';
 import ProductionRuns from './ProductionRuns';
 import ProductionOrders from './ProductionOrders';
 import CustodyDesk from './CustodyDesk';
+import ConsumablesDesk from './ConsumablesDesk';
 import ProductionOrderPanel from './ProductionOrderPanel';
 import { HideStaffControl, HiddenBadge, HiddenStaffPanel, UserStaffLinks } from './StaffVisibility';
 import StaffEngagement from './StaffEngagement';
@@ -3398,6 +3399,7 @@ ${short}
        ['quotations','Quotations','doc'],
        ['deliveryDesk','Delivery Desk','truck'],
        ['custodyDesk','Goods Movement & Receipt','truck'],
+       ['consumables','Factory Consumables','asset'],
        ['productionOrders','Production Orders','asset'],
        ['productionRuns','Production Runs','asset'],
        ['commandCentre','Command Centre','chart'],
@@ -9435,6 +9437,19 @@ ${short}
 
  {/* Production Orders: the full run, from paperwork to yield. */}
  {/* Custody: who released the goods, and who accepted them. */}
+ {/* Factory consumables: stock, thresholds and what to order. */}
+ {activeModule === 'consumables' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Factory Consumables</h2>
+ </div>
+ </div>
+ <ConsumablesDesk notify={notify} />
+ </div>
+ )}
+
  {activeModule === 'custodyDesk' && (
  <div className="module-content">
  <div className="module-header">
