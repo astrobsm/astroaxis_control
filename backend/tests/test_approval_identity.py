@@ -44,6 +44,28 @@ CREATE TABLE IF NOT EXISTS purchase_requests (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS warehouses (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    code VARCHAR(64), name VARCHAR(255) NOT NULL
+);
+CREATE TABLE IF NOT EXISTS products (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sku VARCHAR(64) UNIQUE, name VARCHAR(255) NOT NULL
+);
+CREATE TABLE IF NOT EXISTS raw_materials (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sku VARCHAR(64) UNIQUE, name VARCHAR(255) NOT NULL
+);
+CREATE TABLE IF NOT EXISTS returned_stock (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    warehouse_id UUID NOT NULL, product_id UUID NOT NULL,
+    quantity NUMERIC(18,6) NOT NULL,
+    return_reason TEXT NOT NULL, return_condition VARCHAR(50) NOT NULL,
+    return_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    refund_status VARCHAR(50) NOT NULL DEFAULT 'pending',
+    refund_amount NUMERIC(18,2), notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 CREATE TABLE IF NOT EXISTS purchase_orders (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     po_number VARCHAR(64) UNIQUE NOT NULL,
@@ -87,7 +109,14 @@ async def db():
         c.commit()
         _run(c, SHARED)
         c.commit()
+        # Owned by this file: the constraints under test live on them.
+        c.execute(text("DROP TABLE IF EXISTS damaged_product_transfers CASCADE"))
+        c.execute(text("DROP TABLE IF EXISTS returned_stock CASCADE"))
+        c.commit()
+        _run(c, SHARED)
+        c.commit()
         _apply(c, "d2023456789c_approval_identity.py")
+        _apply(c, "e2023456789d_movement_accountability.py")
         c.commit()
     seng.dispose()
     eng = create_async_engine(TEST_DB, future=True)
@@ -236,3 +265,178 @@ async def test_a_goods_receipt_can_name_who_took_delivery(db):
         " WHERE id = :i"), {"i": str(po)})).first()
     assert str(row[0]) == str(receiver)
     assert row[1] == "Gloria"
+
+
+# ---------------------------------------------------------------------------
+# Damaged transfers: the shape was there, the control was not
+# ---------------------------------------------------------------------------
+
+async def _warehouses(db):
+    tag = uuid.uuid4().hex[:8]
+    a, b = uuid.uuid4(), uuid.uuid4()
+    for wid, name in ((a, "FACTORY"), (b, "DAMAGED STORE")):
+        await db.execute(text(
+            "INSERT INTO warehouses (id, code, name) VALUES (:i, :c, :n)"),
+            {"i": str(wid), "c": f"WH-{tag}-{name[:3]}", "n": name})
+    return a, b
+
+
+async def _damaged(db, creator, frm, to):
+    tid = uuid.uuid4()
+    await db.execute(text(
+        """INSERT INTO damaged_product_transfers
+               (id, transfer_number, from_warehouse_id, to_warehouse_id,
+                quantity, damage_type, status, created_by)
+           VALUES (:i, :n, :f, :t, 5, 'crushed', 'pending', :by)"""),
+        {"i": str(tid), "n": f"DT-{uuid.uuid4().hex[:8].upper()}",
+         "f": str(frm), "t": str(to), "by": str(creator)})
+    return tid
+
+
+@pytest.mark.asyncio
+async def test_nobody_receives_the_damaged_goods_they_sent(db):
+    """This table had received_by all along. Nothing ever checked it."""
+    creator = await _user(db, "Emeka")
+    frm, to = await _warehouses(db)
+    tid = await _damaged(db, creator, frm, to)
+    with pytest.raises(Exception) as exc:
+        await db.execute(text(
+            """UPDATE damaged_product_transfers
+                  SET status = 'received', received_by = :u WHERE id = :i"""),
+            {"u": str(creator), "i": str(tid)})
+    assert "ck_damaged_transfer_two_party" in str(exc.value)
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_somebody_else_can_receive_them(db):
+    creator = await _user(db, "Emeka")
+    receiver = await _user(db, "Gloria")
+    frm, to = await _warehouses(db)
+    tid = await _damaged(db, creator, frm, to)
+    await db.execute(text(
+        """UPDATE damaged_product_transfers
+              SET status = 'received', received_by = :u,
+                  received_by_name = 'Gloria', received_at = NOW()
+            WHERE id = :i"""),
+        {"u": str(receiver), "i": str(tid)})
+    stored = (await db.execute(text(
+        "SELECT received_by_name FROM damaged_product_transfers WHERE id = :i"),
+        {"i": str(tid)})).scalar()
+    assert stored == "Gloria"
+
+
+@pytest.mark.asyncio
+async def test_a_dispatcher_can_now_be_recorded(db):
+    """/dispatch took an authorization header, never read it, and had no
+    column to put an actor in even if it had."""
+    creator = await _user(db, "Emeka")
+    frm, to = await _warehouses(db)
+    tid = await _damaged(db, creator, frm, to)
+    await db.execute(text(
+        """UPDATE damaged_product_transfers
+              SET status = 'dispatched', dispatched_at = NOW(),
+                  dispatched_by = :u, dispatched_by_name = 'Emeka'
+            WHERE id = :i"""),
+        {"u": str(creator), "i": str(tid)})
+    row = (await db.execute(text(
+        """SELECT dispatched_by, dispatched_by_name
+             FROM damaged_product_transfers WHERE id = :i"""),
+        {"i": str(tid)})).first()
+    assert str(row[0]) == str(creator)
+    assert row[1] == "Emeka"
+
+
+@pytest.mark.asyncio
+async def test_a_nonsense_transfer_status_is_refused(db):
+    creator = await _user(db, "Emeka")
+    frm, to = await _warehouses(db)
+    tid = await _damaged(db, creator, frm, to)
+    with pytest.raises(Exception) as exc:
+        await db.execute(text(
+            "UPDATE damaged_product_transfers SET status = 'vanished' "
+            " WHERE id = :i"), {"i": str(tid)})
+    assert "ck_damaged_transfer_status" in str(exc.value)
+    await db.rollback()
+
+
+# ---------------------------------------------------------------------------
+# Refunds: money leaving the company
+# ---------------------------------------------------------------------------
+
+async def _return(db, recorder):
+    tag = uuid.uuid4().hex[:8]
+    wid, pid, rid = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await db.execute(text(
+        "INSERT INTO warehouses (id, code, name) VALUES (:i, :c, 'SALES')"),
+        {"i": str(wid), "c": f"WH-{tag}"})
+    await db.execute(text(
+        "INSERT INTO products (id, sku, name) VALUES (:i, :s, 'Hera Gel')"),
+        {"i": str(pid), "s": f"P-{tag}"})
+    await db.execute(text(
+        """INSERT INTO returned_stock
+               (id, warehouse_id, product_id, quantity, return_reason,
+                return_condition, refund_status, recorded_by_user_id)
+           VALUES (:i, :w, :p, 2, 'Damaged in transit', 'damaged',
+                   'pending', :by)"""),
+        {"i": str(rid), "w": str(wid), "p": str(pid), "by": str(recorder)})
+    return rid
+
+
+@pytest.mark.asyncio
+async def test_nobody_approves_the_refund_they_recorded(db):
+    """A refund is money leaving the company."""
+    recorder = await _user(db, "Gloria")
+    rid = await _return(db, recorder)
+    with pytest.raises(Exception) as exc:
+        await db.execute(text(
+            """UPDATE returned_stock
+                  SET refund_status = 'approved', refund_approved_by = :u
+                WHERE id = :i"""),
+            {"u": str(recorder), "i": str(rid)})
+    assert "ck_refund_two_party" in str(exc.value)
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_a_refund_decision_names_somebody(db):
+    """'approved' used to be a string anybody could set, with no approver."""
+    recorder = await _user(db, "Gloria")
+    rid = await _return(db, recorder)
+    with pytest.raises(Exception) as exc:
+        await db.execute(text(
+            "UPDATE returned_stock SET refund_status = 'approved' "
+            " WHERE id = :i"), {"i": str(rid)})
+    assert "ck_refund_decided" in str(exc.value)
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_a_refund_status_has_to_be_a_real_status(db):
+    recorder = await _user(db, "Gloria")
+    rid = await _return(db, recorder)
+    with pytest.raises(Exception) as exc:
+        await db.execute(text(
+            "UPDATE returned_stock SET refund_status = 'whatever' "
+            " WHERE id = :i"), {"i": str(rid)})
+    assert "ck_refund_status" in str(exc.value)
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_somebody_else_can_approve_the_refund(db):
+    recorder = await _user(db, "Gloria")
+    approver = await _user(db, "Sylvia")
+    rid = await _return(db, recorder)
+    await db.execute(text(
+        """UPDATE returned_stock
+              SET refund_status = 'approved', refund_approved_by = :u,
+                  refund_approved_by_name = 'Sylvia',
+                  refund_approved_at = NOW()
+            WHERE id = :i"""),
+        {"u": str(approver), "i": str(rid)})
+    row = (await db.execute(text(
+        """SELECT refund_status, refund_approved_by_name
+             FROM returned_stock WHERE id = :i"""), {"i": str(rid)})).first()
+    assert row[0] == "approved"
+    assert row[1] == "Sylvia"

@@ -16,14 +16,28 @@ router = APIRouter(prefix='/api/receive-transfers')
 
 
 async def _auth_user(authorization: Optional[str], session: AsyncSession):
+    """Identify the caller, or refuse.
+
+    FAILS CLOSED, DELIBERATELY
+    This returned (None, None, None) on any failure, and callers wrote
+    `if user_role and user_role not in allowed` -- so an undecodable token
+    produced role=None, the condition was false, and the check was skipped
+    entirely. Swallowing the exception turned a bad token into a pass.
+
+    These routers are mounted behind require_authenticated_user, so a
+    request this far along already had a valid token. If it no longer
+    decodes, something is wrong and 401 is the honest answer.
+    """
     if not authorization or not authorization.startswith("Bearer "):
-        return None, None, None
+        raise HTTPException(status_code=401, detail="Not authenticated")
     token = authorization.replace("Bearer ", "")
     try:
         payload = await get_current_user(token, session)
-        return payload.get('id'), payload.get('role'), payload.get('full_name', '')
+    except HTTPException:
+        raise
     except Exception:
-        return None, None, None
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return payload.get('id'), payload.get('role'), payload.get('full_name', '')
 
 
 @router.get('/')
@@ -56,7 +70,11 @@ async def list_pending_receipts(
             received_by UUID REFERENCES users(id),
             received_at TIMESTAMP WITH TIME ZONE,
             receipt_notes TEXT,
-            receipt_condition VARCHAR(100)
+            receipt_condition VARCHAR(100),
+            created_by_name VARCHAR(255),
+            dispatched_by UUID REFERENCES users(id),
+            dispatched_by_name VARCHAR(255),
+            received_by_name VARCHAR(255)
         )
     """))
     await session.commit()
@@ -224,7 +242,11 @@ async def receive_summary(
             received_by UUID REFERENCES users(id),
             received_at TIMESTAMP WITH TIME ZONE,
             receipt_notes TEXT,
-            receipt_condition VARCHAR(100)
+            receipt_condition VARCHAR(100),
+            created_by_name VARCHAR(255),
+            dispatched_by UUID REFERENCES users(id),
+            dispatched_by_name VARCHAR(255),
+            received_by_name VARCHAR(255)
         )
     """))
     await session.commit()

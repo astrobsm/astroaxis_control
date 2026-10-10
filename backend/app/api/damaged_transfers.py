@@ -12,7 +12,8 @@ import uuid
 from datetime import datetime, timezone
 
 from app.db import get_session
-from app.api.auth import get_current_user
+from app.api.auth import get_current_user, require_authenticated_user
+from app.models import User
 from app.services.inventory import apply_stock_movement
 
 router = APIRouter(prefix='/api/damaged-transfers')
@@ -37,7 +38,11 @@ CREATE TABLE IF NOT EXISTS damaged_product_transfers (
     received_by UUID REFERENCES users(id),
     received_at TIMESTAMP WITH TIME ZONE,
     receipt_notes TEXT,
-    receipt_condition VARCHAR(100)
+    receipt_condition VARCHAR(100),
+    created_by_name VARCHAR(255),
+    dispatched_by UUID REFERENCES users(id),
+    dispatched_by_name VARCHAR(255),
+    received_by_name VARCHAR(255)
 )
 """
 
@@ -56,14 +61,28 @@ async def _ensure_table(session: AsyncSession):
 
 
 async def _auth_user(authorization: Optional[str], session: AsyncSession):
+    """Identify the caller, or refuse.
+
+    FAILS CLOSED, DELIBERATELY
+    This returned (None, None, None) on any failure, and callers wrote
+    `if user_role and user_role not in allowed` -- so an undecodable token
+    produced role=None, the condition was false, and the check was skipped
+    entirely. Swallowing the exception turned a bad token into a pass.
+
+    These routers are mounted behind require_authenticated_user, so a
+    request this far along already had a valid token. If it no longer
+    decodes, something is wrong and 401 is the honest answer.
+    """
     if not authorization or not authorization.startswith("Bearer "):
-        return None, None, None
+        raise HTTPException(status_code=401, detail="Not authenticated")
     token = authorization.replace("Bearer ", "")
     try:
         payload = await get_current_user(token, session)
-        return payload.get('id'), payload.get('role'), payload.get('full_name', '')
+    except HTTPException:
+        raise
     except Exception:
-        return None, None, None
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return payload.get('id'), payload.get('role'), payload.get('full_name', '')
 
 
 def _row_to_dict(row):
@@ -230,13 +249,20 @@ async def create_damaged_transfer(
 async def dispatch_damaged_transfer(
     transfer_id: str,
     session: AsyncSession = Depends(get_session),
-    authorization: Optional[str] = Header(None),
+    user: User = Depends(require_authenticated_user),
 ):
-    """Mark a damaged transfer as dispatched (in transit)."""
+    """Mark a damaged transfer as dispatched (in transit).
+
+    IT USED TO RECORD NOBODY
+    This route took an `authorization` header and never read it, and there
+    was no `dispatched_by` column to put an actor in even if it had. A
+    consignment of damaged goods left a warehouse and the system knew only
+    that it had happened, not who had released it.
+    """
     await _ensure_table(session)
 
     result = await session.execute(text(
-        "SELECT * FROM damaged_product_transfers WHERE id = :tid"
+        "SELECT * FROM damaged_product_transfers WHERE id = :tid FOR UPDATE"
     ), {"tid": transfer_id})
     row = result.fetchone()
     if not row:
@@ -246,9 +272,12 @@ async def dispatch_damaged_transfer(
 
     await session.execute(text("""
         UPDATE damaged_product_transfers
-        SET status = 'dispatched', dispatched_at = NOW()
+        SET status = 'dispatched', dispatched_at = NOW(),
+            dispatched_by = :uid, dispatched_by_name = :uname
         WHERE id = :tid
-    """), {"tid": transfer_id})
+    """), {"tid": transfer_id, "uid": str(user.id),
+           "uname": (getattr(user, "full_name", None)
+                     or getattr(user, "username", None))})
     await session.commit()
 
     return {"success": True, "message": f"Transfer {row.transfer_number} marked as dispatched"}
@@ -284,16 +313,26 @@ async def receive_damaged_transfer(
         #
         # Making the status change a conditional UPDATE and gating everything
         # else on its rowcount means exactly one caller can ever proceed.
+        # THE ONE THING THIS CLAIM NEVER CHECKED
+        # The rowcount guard below makes receiving idempotent, which is good,
+        # but nothing stopped the person who created and dispatched the
+        # transfer from receiving it a second later. A custody record where
+        # both ends are the same hand records nothing.
+        #
+        # `created_by <> :uid` is in the WHERE clause rather than a separate
+        # read so it cannot be raced: the row is claimed or it is not.
         claimed = await session.execute(text("""
             UPDATE damaged_product_transfers
                SET status = 'received', received_by = :uid,
+                   received_by_name = :uname,
                    received_at = NOW(), receipt_notes = :rn,
                    receipt_condition = :rc
              WHERE id = :tid AND status NOT IN ('received', 'cancelled')
+               AND (created_by IS NULL OR created_by <> :uid)
          RETURNING id, transfer_number, quantity, product_id,
                    raw_material_id, to_warehouse_id
         """), {
-            "uid": user_id, "rn": receipt_notes,
+            "uid": user_id, "uname": user_name, "rn": receipt_notes,
             "rc": receipt_condition, "tid": transfer_id,
         })
         row = claimed.fetchone()
