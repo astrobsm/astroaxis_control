@@ -10,7 +10,7 @@ from decimal import Decimal
 from pydantic import BaseModel
 
 from app.db import get_session
-from app.api.auth import require_authenticated_user
+from app.api.auth import require_authenticated_user, require_admin
 from app.services.inventory import (
     apply_stock_movement, transfer_stock, get_available_stock)
 from app.models import (
@@ -211,9 +211,18 @@ class StockAdjustmentRequest(BaseModel):
 async def adjust_stock_level(
     req: StockAdjustmentRequest,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(require_authenticated_user),
+    current_user: User = Depends(require_admin),
 ):
-    """Admin-only: Adjust the current stock level for a product."""
+    """Adjust the current stock level for a product. Admin only.
+
+    The docstring has said "Admin-only" since it was written, while the
+    dependency required nothing but a login. Any authenticated account could
+    set any stock figure to any number -- which is the one operation that can
+    make every other control in this system meaningless, because a count that
+    can be overwritten is not a count.
+
+    It now requires what it always claimed.
+    """
     try:
         # Fetch existing stock level
         row = (await session.execute(

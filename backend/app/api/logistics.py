@@ -15,6 +15,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from app.db import get_session
+from app.api.auth import require_admin
+from app.models import User
 import io, os
 
 router = APIRouter(prefix="/api/logistics", tags=["Logistics"])
@@ -442,8 +444,17 @@ async def update_manifest_cost(manifest_id: UUID, data: dict, session: AsyncSess
 
 
 @router.delete('/manifests/{manifest_id}')
-async def delete_manifest(manifest_id: UUID, session: AsyncSession = Depends(get_session)):
-    """Permanently delete a delivery manifest and all related records (admin only)."""
+async def delete_manifest(
+    manifest_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(require_admin),
+):
+    """Permanently delete a delivery manifest and all related records.
+
+    Admin only -- which this route claimed in its docstring while taking no
+    user dependency at all. Any authenticated account could permanently
+    destroy a delivery run, its customer drops and its items.
+    """
     try:
         # Check manifest exists
         check = await session.execute(text("SELECT id, manifest_number FROM delivery_manifests WHERE id = :id"), {"id": str(manifest_id)})

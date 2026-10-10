@@ -15,7 +15,7 @@ from sqlalchemy import text
 from decimal import Decimal
 from app.db import get_session
 from app.models import User
-from app.api.auth import require_authenticated_user, require_admin
+from app.api.auth import require_authenticated_user, require_admin, require_roles
 from app.services.inventory import apply_stock_movement
 from app.services.posting import post_purchase, post_supplier_payment
 from app.services.payables import (
@@ -168,8 +168,16 @@ async def init_procurement_tables():
 # ─── PURCHASE REQUESTS ──────────────────────────────────────────────────────
 
 @router.post('/requests')
-async def create_purchase_request(data: dict, session: AsyncSession = Depends(get_session)):
-    """Create a new purchase request."""
+async def create_purchase_request(
+    data: dict,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(require_authenticated_user),
+):
+    """Create a new purchase request.
+
+    The requester is the signed-in user. It used to be a string from the
+    body, which meant nobody could later be asked about their own request.
+    """
     try:
         req_num = f"PR-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{str(uuid.uuid4())[:8].upper()}"
         items = data.get('items', [])
@@ -179,11 +187,12 @@ async def create_purchase_request(data: dict, session: AsyncSession = Depends(ge
         )
         sql = text("""
             INSERT INTO purchase_requests
-                (request_number, requested_by, department, category, priority, title,
+                (request_number, requested_by, requested_by_id, department,
+                 category, priority, title,
                  description, justification, total_estimated_cost, vendor_name,
                  vendor_contact, vendor_phone, vendor_email, expected_delivery_date, notes)
             VALUES
-                (:rn, :rb, :dept, :cat, :pri, :title, :desc, :just, :cost,
+                (:rn, :rb, :rbid, :dept, :cat, :pri, :title, :desc, :just, :cost,
                  :vn, :vc, :vp, :ve, :edd, :notes)
             RETURNING id, request_number, status, created_at
         """)
@@ -196,7 +205,10 @@ async def create_purchase_request(data: dict, session: AsyncSession = Depends(ge
         else:
             edd_val = None
         result = await session.execute(sql, {
-            'rn': req_num, 'rb': data.get('requested_by', ''),
+            'rn': req_num,
+            'rb': (getattr(user, "full_name", None)
+                   or getattr(user, "username", None) or ''),
+            'rbid': str(user.id),
             'dept': data.get('department', ''), 'cat': data.get('category', 'general'),
             'pri': data.get('priority', 'normal'), 'title': data.get('title', ''),
             'desc': data.get('description', ''), 'just': data.get('justification', ''),
@@ -332,25 +344,66 @@ async def get_purchase_request(request_id: UUID, session: AsyncSession = Depends
 
 
 @router.put('/requests/{request_id}/approve')
-async def approve_request(request_id: UUID, data: dict, session: AsyncSession = Depends(get_session)):
-    """Approve a purchase request."""
+async def approve_request(
+    request_id: UUID,
+    data: dict = None,
+    session: AsyncSession = Depends(get_session),
+    # admin only: there is no procurement role in this system, and
+    # listing one that does not exist would read like a control while
+    # enforcing nothing -- which is the defect this pass is fixing.
+    user: User = Depends(require_roles("admin")),
+):
+    """Approve a purchase request.
+
+    THE APPROVER IS THE TOKEN, NOT THE BODY
+    This route used to take `approved_by` as a string from the request and
+    default it to the literal 'Admin', with no user dependency at all. Any
+    authenticated account could approve anything and name whoever it liked
+    as the approver, which makes "approved by somebody else" unverifiable.
+
+    AND NOT THE PERSON WHO ASKED
+    Mirrors the one separation-of-duties control this system already had --
+    `wallet.py` refusing to let somebody decide their own request for funds.
+    Committing the company's money deserves the same.
+    """
     try:
-        sql = text("""
+        current = (await session.execute(
+            text("""SELECT request_number, status, requested_by,
+                           requested_by_id
+                      FROM purchase_requests WHERE id = :id FOR UPDATE"""),
+            {"id": str(request_id)})).mappings().first()
+        if current is None:
+            raise HTTPException(status_code=404, detail="Request not found")
+        if (current["status"] or "").lower() != "submitted":
+            raise HTTPException(
+                status_code=400,
+                detail=f"{current['request_number']} is {current['status']}, "
+                       f"not awaiting a decision.")
+        if (current["requested_by_id"]
+                and str(current["requested_by_id"]) == str(user.id)):
+            raise HTTPException(
+                status_code=403,
+                detail="You raised this request, so you cannot approve it. "
+                       "Somebody else has to.")
+
+        result = await session.execute(text("""
             UPDATE purchase_requests
-            SET status = 'approved', approved_by = :ab, approved_at = NOW(), updated_at = NOW()
-            WHERE id = :id AND status = 'submitted'
-            RETURNING id, request_number
-        """)
-        result = await session.execute(sql, {
-            "id": str(request_id),
-            "ab": data.get('approved_by', 'Admin')
-        })
+               SET status = 'approved', approved_by = :ab,
+                   approved_by_id = :abid, approved_at = NOW(),
+                   decided_at = NOW(), updated_at = NOW()
+             WHERE id = :id AND status = 'submitted'
+         RETURNING id, request_number
+        """), {"id": str(request_id),
+               "ab": (getattr(user, "full_name", None)
+                      or getattr(user, "username", None) or str(user.id)),
+               "abid": str(user.id)})
         row = result.fetchone()
         if not row:
             raise HTTPException(status_code=400, detail="Request not found or not in submitted status")
         await session.commit()
         return {"message": f"Request {row.request_number} approved", "id": str(row.id)}
     except HTTPException:
+        await session.rollback()
         raise
     except Exception as e:
         await session.rollback()
@@ -358,27 +411,47 @@ async def approve_request(request_id: UUID, data: dict, session: AsyncSession = 
 
 
 @router.put('/requests/{request_id}/reject')
-async def reject_request(request_id: UUID, data: dict, session: AsyncSession = Depends(get_session)):
-    """Reject a purchase request."""
+async def reject_request(
+    request_id: UUID,
+    data: dict,
+    session: AsyncSession = Depends(get_session),
+    # admin only: there is no procurement role in this system, and
+    # listing one that does not exist would read like a control while
+    # enforcing nothing -- which is the defect this pass is fixing.
+    user: User = Depends(require_roles("admin")),
+):
+    """Reject a purchase request, with a reason.
+
+    The reason is required, not optional. A rejection nobody can appeal or
+    learn from is a decision that wastes everybody's time twice -- and the
+    database refuses the row without one.
+    """
+    reason = (data.get('reason') or '').strip()
+    if len(reason) < 3:
+        raise HTTPException(
+            status_code=400,
+            detail="Say why it is being rejected. A decision nobody can "
+                   "appeal or learn from wastes everybody's time twice.")
     try:
-        sql = text("""
+        result = await session.execute(text("""
             UPDATE purchase_requests
-            SET status = 'rejected', approved_by = :ab, approved_at = NOW(),
-                rejection_reason = :reason, updated_at = NOW()
-            WHERE id = :id AND status = 'submitted'
-            RETURNING id, request_number
-        """)
-        result = await session.execute(sql, {
-            "id": str(request_id),
-            "ab": data.get('rejected_by', 'Admin'),
-            "reason": data.get('reason', '')
-        })
+               SET status = 'rejected', approved_by = :ab,
+                   approved_by_id = :abid, approved_at = NOW(),
+                   decided_at = NOW(), rejection_reason = :reason,
+                   updated_at = NOW()
+             WHERE id = :id AND status = 'submitted'
+         RETURNING id, request_number
+        """), {"id": str(request_id),
+               "ab": (getattr(user, "full_name", None)
+                      or getattr(user, "username", None) or str(user.id)),
+               "abid": str(user.id), "reason": reason})
         row = result.fetchone()
         if not row:
             raise HTTPException(status_code=400, detail="Request not found or not in submitted status")
         await session.commit()
         return {"message": f"Request {row.request_number} rejected", "id": str(row.id)}
     except HTTPException:
+        await session.rollback()
         raise
     except Exception as e:
         await session.rollback()

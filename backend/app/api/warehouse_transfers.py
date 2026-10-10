@@ -10,8 +10,10 @@ from decimal import Decimal
 from pydantic import BaseModel
 
 from app.db import get_session
+from app.api.auth import require_roles, get_current_user
 from app.services.inventory import transfer_stock
 from app.models import (
+    User,
     WarehouseTransfer,
     Warehouse,
     Product,
@@ -19,7 +21,6 @@ from app.models import (
     StockMovement,
     User,
 )
-from app.api.auth import get_current_user
 
 router = APIRouter(prefix='/api/transfers')
 
@@ -104,25 +105,44 @@ async def list_transfers(
     return out
 
 
+ALLOWED_TRANSFER_ROLES = ("admin", "production_staff", "factory_supervisor",
+                         "warehouse_logistics")
+
+
 @router.post('/', response_model=TransferResponse)
 async def create_transfer(
     data: TransferCreate,
     session: AsyncSession = Depends(get_session),
-    authorization: Optional[str] = Header(None),
+    user: User = Depends(require_roles(*ALLOWED_TRANSFER_ROLES)),
 ):
     """
     Create a warehouse transfer.
     - Deducts stock from source warehouse
     - Adds stock to destination warehouse
     - Records stock movements on both sides
-    Only admin and production staff roles are allowed.
-    """
-    user_id, user_role, user_name = await _auth_user(authorization, session)
 
-    # Role check: only admin and production
-    allowed_roles = {'admin', 'production', 'production_staff', 'warehouse', 'warehouse_manager'}
-    if user_role and user_role not in allowed_roles:
-        raise HTTPException(status_code=403, detail="Only admin and production staff can create transfers")
+    SINGLE PARTY. One person moves the stock and it arrives instantly; nobody
+    confirms receipt. Anything that needs two signatures goes through
+    /api/custody/dispatch instead.
+
+    THE ROLE CHECK USED TO FAIL OPEN
+    It read `if user_role and user_role not in allowed_roles`, with the role
+    coming from a home-grown helper that swallowed every exception and
+    returned None on a bad token. A token that would not decode therefore
+    produced role=None, the condition was false, and the check was skipped
+    entirely -- an unauthenticated caller passed straight through.
+
+    `require_roles` is a dependency: a bad token is a 401 before the function
+    body runs, and an unlisted role is a 403. There is no path where it
+    silently allows.
+
+    The old list also named roles that do not exist in this system
+    ('production', 'warehouse', 'warehouse_manager') alongside ones that do,
+    which made it look stricter than it was.
+    """
+    user_id, user_role, user_name = (
+        user.id, getattr(user, "role", None),
+        (getattr(user, "full_name", None) or getattr(user, "username", None)))
 
     # Validate same warehouse
     if data.from_warehouse_id == data.to_warehouse_id:
