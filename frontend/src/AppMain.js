@@ -24,6 +24,7 @@ import Opportunities from './Opportunities';
 import Quotations from './Quotations';
 import DeliveryDesk from './DeliveryDesk';
 import ConversationInbox from './ConversationInbox';
+import ProductionRuns from './ProductionRuns';
 import { HideStaffControl, HiddenBadge, HiddenStaffPanel, UserStaffLinks } from './StaffVisibility';
 import StaffEngagement from './StaffEngagement';
 // Lazy: the meeting module pulls in the conference UI, and most users
@@ -2516,6 +2517,60 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  }
  }
  
+ // Download the calculated requirements as a picking sheet or a spreadsheet.
+ //
+ // The file is generated server-side from the SAME calculation that produced
+ // what is on screen, rather than from this component's copy of it. Rendering
+ // the sheet here would mean two implementations of the same arithmetic, and
+ // the store would eventually pick against a sheet that no longer matches
+ // what the system reserved.
+ async function downloadRequirements(format) {
+ if (!productionRequirements) {
+ notify('Calculate requirements first', 'error');
+ return;
+ }
+ try {
+ notify(format === 'pdf' ? 'Building the sheet...' : 'Building the spreadsheet...', 'info');
+ const q = new URLSearchParams({
+ product_id: productionRequirements.product_id,
+ quantity: String(productionRequirements.quantity_to_produce),
+ format,
+ });
+ if (productionRequirements.warehouse_id) q.set('warehouse_id', productionRequirements.warehouse_id);
+
+ const res = await authedFetch(`/api/bom/calculate-requirements/download?${q.toString()}`);
+ if (!res.ok) {
+ const errData = await res.json().catch(() => ({}));
+ throw new Error(errData.detail || `Server returned ${res.status}`);
+ }
+
+ // Prefer the name the server chose; it already encodes product, quantity
+ // and date, and keeping one source of truth for it means a file on
+ // somebody's desktop can still be identified a month later.
+ let name = '';
+ const disp = res.headers.get('Content-Disposition') || '';
+ const match = disp.match(/filename="?([^"]+)"?/);
+ if (match) name = match[1];
+ if (!name) {
+ const safe = (productionRequirements.product_name || 'product').replace(/[^a-z0-9]+/gi, '-');
+ name = `requirements-${safe}-${productionRequirements.quantity_to_produce}-units.${format}`;
+ }
+
+ const blob = await res.blob();
+ const url = window.URL.createObjectURL(blob);
+ const a = document.createElement('a');
+ a.href = url;
+ a.download = name;
+ document.body.appendChild(a);
+ a.click();
+ a.remove();
+ window.URL.revokeObjectURL(url);
+ notify(`Downloaded ${name}`, 'success');
+ } catch (e) {
+ notify(`Download failed: ${e.message}`, 'error');
+ }
+ }
+
  // Approve production and deduct stock
  async function approveProductionAndDeduct() {
  try {
@@ -2524,9 +2579,33 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  return;
  }
  
+ // A shortage no longer blocks approval. Refusing stopped the paperwork,
+ // not the factory -- the batch got made anyway and the system heard about
+ // it late or never. Short runs are approved WITH A REASON, whatever is in
+ // the store is issued now, and the rest stays visibly owed.
+ let reason = null;
  if (!productionRequirements.can_produce) {
- notify('Cannot approve production due to stock shortages', 'error');
+ const short = (productionRequirements.shortages || [])
+ .map(x => `${x.raw_material_name}: short ${Number(x.shortage).toLocaleString(undefined,{maximumFractionDigits:3})}`)
+ .join(String.fromCharCode(10));
+ reason = window.prompt(
+ `Stock is short on ${(productionRequirements.shortages || []).length} material(s):
+
+${short}
+
+` +
+ `This run can still be approved. Whatever is in the store will be issued now and the rest stays owed until stock arrives.
+
+` +
+ `Why is this being approved short? (required, at least 5 characters)`, '');
+ if (reason === null) {
+ notify('Approval cancelled', 'info');
  return;
+ }
+ if (reason.trim().length < 5) {
+ notify('A reason of at least 5 characters is required to approve short', 'error');
+ return;
+ }
  }
  
  setLoading(true);
@@ -2534,6 +2613,7 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  product_id: productionRequirements.product_id,
  quantity: productionRequirements.quantity_to_produce,
  warehouse_id: productionRequirements.warehouse_id,
+ reason: reason,
  notes: `Production approved via console on ${new Date().toLocaleString()}`
  };
  
@@ -2549,7 +2629,9 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  }
  
  const result = await res.json();
- notify(` ${result.message}`, 'success');
+ notify(result.detail || result.message || 'Production approved',
+ result.approved_with_shortage ? 'warning' : 'success');
+
  
  // Reset production form and requirements
  resetForm('production');
@@ -3310,6 +3392,7 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
        ['opportunities','Who to Contact','trendup'],
        ['quotations','Quotations','doc'],
        ['deliveryDesk','Delivery Desk','truck'],
+       ['productionRuns','Production Runs','asset'],
        ['commandCentre','Command Centre','chart'],
        ['distributors','Distributors & Territories','map'],
        ['batches','Batches & Recall','asset'],
@@ -4256,13 +4339,31 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  </tbody>
  </table> 
  <div className="approval-section">
+ {/* Downloading does not depend on having enough stock: a sheet showing
+     what is short is exactly what somebody takes to purchasing. */}
+ <button
+ className="btn btn-secondary"
+ onClick={() => downloadRequirements('pdf')}
+ style={{ marginRight: '8px' }}
+ title="A picking sheet to carry into the store, with signature lines"
+ >
+ Download sheet (PDF)
+ </button>
+ <button
+ className="btn btn-secondary"
+ onClick={() => downloadRequirements('csv')}
+ style={{ marginRight: '16px' }}
+ title="Open in Excel"
+ >
+ Download CSV
+ </button>
  <button 
  className="btn btn-success btn-large"
  onClick={approveProductionAndDeduct}
- disabled={!productionRequirements.can_produce}
- style={{ opacity: productionRequirements.can_produce ? 1 : 0.5 }}
  >
- Approve Production & Deduct Raw Materials from Stock
+ {productionRequirements.can_produce
+ ? 'Approve Production & Deduct Raw Materials from Stock'
+ : 'Approve Short (reason required)'}
  </button>
  <button 
  className="btn btn-secondary btn-large"
@@ -4281,7 +4382,7 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  )}
  {!productionRequirements.can_produce && (
  <p className="approval-note text-danger">
- Production cannot be approved due to insufficient stock. Please resolve shortages above or cancel this calculation.
+ Stock is short. You can still approve this run with a reason &mdash; whatever the store has will be issued now, and the rest stays owed until stock arrives. Outstanding runs are listed under Production Runs.
  </p>
  )}
  </div>
@@ -9305,6 +9406,19 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  </div>
  </div>
  <ConversationInbox notify={notify} />
+ </div>
+ )}
+
+ {/* Production Runs: materials still owed, and what was actually added. */}
+ {activeModule === 'productionRuns' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Production Runs</h2>
+ </div>
+ </div>
+ <ProductionRuns notify={notify} />
  </div>
  )}
 

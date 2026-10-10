@@ -309,6 +309,12 @@ $backendFiles = @(
     'backend/scripts/whatsapp_setup.py',
     'backend/scripts/whatsapp_register.py',
 
+    # BOM requirement sheets, and production runs with actual usage.
+    'backend/alembic/versions/z1023456789y_production_actuals.py',
+    'backend/app/services/bom_requirements.py',
+    'backend/app/services/production_runs.py',
+    'backend/app/api/bom.py',
+
     'backend/requirements.txt'
 )
 

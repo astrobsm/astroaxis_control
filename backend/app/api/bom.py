@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from decimal import Decimal, getcontext
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +12,8 @@ from pydantic import BaseModel
 from app.db import get_session
 from app.api.auth import require_authenticated_user
 from app.services.inventory import apply_stock_movement, get_available_stock
+from app.services import bom_requirements
+from app.services import production_runs
 from app.models import (
     BOM, BOMLine, RawMaterial, ProductCost, Product, 
     StockLevel, StockMovement, Warehouse
@@ -27,6 +29,16 @@ class ApproveProductionRequest(BaseModel):
     quantity: float
     warehouse_id: str
     notes: Optional[str] = None
+    # Required only when stock is short. The service refuses a short approval
+    # without it, and the database refuses the row without it.
+    reason: Optional[str] = None
+
+
+class RecordActualsRequest(BaseModel):
+    # raw_material_id -> quantity actually added
+    actuals: dict
+    quantity_produced: Optional[float] = None
+    note: Optional[str] = None
 
 # Pydantic schemas
 class BOMLineCreate(BaseModel):
@@ -201,226 +213,149 @@ async def calculate_production_requirements(
     warehouse_id: Optional[str] = None,
     session: AsyncSession = Depends(get_session)
 ):
-    """
-    Calculate raw material requirements for producing a given quantity of product
+    """Raw material requirements for producing a given quantity of product.
+
+    The sums live in `services/bom_requirements.py` so that this, the CSV and
+    the printed sheet cannot disagree. A download endpoint that redoes the
+    arithmetic drifts the moment either copy is touched, and the failure is
+    silent: a store issues against a sheet that no longer matches the system.
     """
     try:
-        # Get BOM
-        bom_result = await session.execute(
-            select(BOM).where(BOM.product_id == UUID(product_id))
-        )
-        bom = bom_result.scalars().first()
-        
-        if not bom:
-            raise HTTPException(status_code=404, detail="No BOM defined for this product")
-        
-        # Get BOM lines with raw material details
-        lines_result = await session.execute(
-            select(BOMLine, RawMaterial)
-            .join(RawMaterial, BOMLine.raw_material_id == RawMaterial.id)
-            .where(BOMLine.bom_id == bom.id)
-        )
-        
-        requirements = []
-        total_cost = Decimal('0')
-        can_produce = True
-        shortages = []
-        
-        for line, raw_material in lines_result:
-            required_qty = Decimal(str(quantity)) * line.qty_per_unit
-            line_cost = required_qty * raw_material.unit_cost
-            total_cost += line_cost
-            
-            # Check stock availability if warehouse specified
-            available_stock = None
-            if warehouse_id:
-                stock_result = await session.execute(
-                    select(StockLevel).where(and_(
-                        StockLevel.warehouse_id == UUID(warehouse_id),
-                        StockLevel.raw_material_id == raw_material.id
-                    ))
-                )
-                stock_level = stock_result.scalars().first()
-                if stock_level:
-                    available_stock = float(stock_level.current_stock - (stock_level.reserved_stock or 0))
-                else:
-                    available_stock = 0.0
-                
-                # Check if we have enough stock
-                if available_stock < float(required_qty):
-                    can_produce = False
-                    shortages.append({
-                        "raw_material_name": raw_material.name,
-                        "required": float(required_qty),
-                        "available": available_stock,
-                        "shortage": float(required_qty) - available_stock
-                    })
-            
-            requirements.append({
-                "raw_material_id": str(raw_material.id),
-                "raw_material_name": raw_material.name,
-                "raw_material_sku": raw_material.sku,
-                "qty_per_unit": float(line.qty_per_unit),
-                "required_quantity": float(required_qty),
-                "unit": raw_material.unit,
-                "unit_cost": float(raw_material.unit_cost),
-                "line_cost": float(line_cost),
-                "available_stock": available_stock,
-                "sufficient_stock": available_stock >= float(required_qty) if available_stock is not None else None
-            })
-        
-        # Get product details
-        product_result = await session.execute(select(Product).where(Product.id == UUID(product_id)))
-        product = product_result.scalars().first()
-        
-        return {
-            "product_id": str(product.id),
-            "product_name": product.name,
-            "product_sku": product.sku,
-            "quantity_to_produce": quantity,
-            "requirements": requirements,
-            "total_material_cost": float(total_cost),
-            "cost_per_unit": float(total_cost / Decimal(str(quantity))),
-            "can_produce": can_produce,
-            "shortages": shortages,
-            "warehouse_id": warehouse_id
-        }
+        return await bom_requirements.calculate(
+            session, product_id=product_id, quantity=quantity,
+            warehouse_id=warehouse_id)
     except HTTPException:
         raise
     except Exception as e:
         import traceback
-        error_detail = f"Error calculating requirements: {str(e)}\n{traceback.format_exc()}"
-        print(f"CALCULATE REQUIREMENTS ERROR: {error_detail}")
-        raise HTTPException(status_code=500, detail=f"Error calculating requirements: {str(e)}")
+        print("CALCULATE REQUIREMENTS ERROR:", e, traceback.format_exc())
+        raise HTTPException(status_code=500,
+                            detail=f"Error calculating requirements: {str(e)}")
+
+
+@router.get('/calculate-requirements/download')
+async def download_production_requirements(
+    product_id: str,
+    quantity: float,
+    warehouse_id: Optional[str] = None,
+    format: str = 'pdf',
+    session: AsyncSession = Depends(get_session)
+):
+    """The same figures as a file: `pdf` to carry into the store, `csv` to open.
+
+    Same calculation as the screen, by construction -- both call
+    `bom_requirements.calculate`.
+    """
+    fmt = (format or 'pdf').lower().strip()
+    if fmt not in ('pdf', 'csv'):
+        raise HTTPException(status_code=400,
+                            detail="format must be pdf or csv.")
+
+    data = await bom_requirements.calculate(
+        session, product_id=product_id, quantity=quantity,
+        warehouse_id=warehouse_id)
+
+    name = bom_requirements.filename(data, fmt)
+    if fmt == 'csv':
+        # Excel is where this file is going, and it reads a UTF-8 CSV as the
+        # local codepage unless it finds a byte order mark first. Written as
+        # codecs.BOM_UTF8 rather than a literal U+FEFF so the source does not
+        # carry an invisible character that looks like nothing at all.
+        import codecs
+        body = codecs.BOM_UTF8 + bom_requirements.to_csv(data).encode('utf-8')
+        media = 'text/csv; charset=utf-8'
+    else:
+        body = bom_requirements.to_pdf(data)
+        media = 'application/pdf'
+
+    return Response(
+        content=body, media_type=media,
+        headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
 
 @router.post('/approve-production')
 async def approve_production_and_deduct_stock(
     request: ApproveProductionRequest,
-    session: AsyncSession = Depends(get_session)
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
 ):
-    """
-    Approve production and deduct raw materials from stock
-    This will create stock movements and update stock levels
-    """
-    try:
-        # Get BOM
-        bom_result = await session.execute(
-            select(BOM).where(BOM.product_id == UUID(request.product_id))
-        )
-        bom = bom_result.scalars().first()
-        
-        if not bom:
-            raise HTTPException(status_code=404, detail="No BOM defined for this product")
-        
-        # Verify warehouse exists
-        warehouse_result = await session.execute(select(Warehouse).where(Warehouse.id == UUID(request.warehouse_id)))
-        warehouse = warehouse_result.scalars().first()
-        if not warehouse:
-            raise HTTPException(status_code=404, detail="Warehouse not found")
-        
-        # Get BOM lines
-        lines_result = await session.execute(
-            select(BOMLine, RawMaterial)
-            .join(RawMaterial, BOMLine.raw_material_id == RawMaterial.id)
-            .where(BOMLine.bom_id == bom.id)
-        )
-        
-        deductions = []
-        shortages = []
-        
-        # First pass: Check if we have enough stock for all materials
-        for line, raw_material in lines_result:
-            required_qty = Decimal(str(request.quantity)) * line.qty_per_unit
-            
-            # Check stock availability
-            stock_result = await session.execute(
-                select(StockLevel).where(and_(
-                    StockLevel.warehouse_id == UUID(request.warehouse_id),
-                    StockLevel.raw_material_id == raw_material.id
-                ))
-            )
-            stock_level = stock_result.scalars().first()
-            
-            if not stock_level or (stock_level.current_stock - (stock_level.reserved_stock or 0)) < required_qty:
-                available = float(stock_level.current_stock - (stock_level.reserved_stock or 0)) if stock_level else 0.0
-                shortages.append({
-                    "raw_material_name": raw_material.name,
-                    "required": float(required_qty),
-                    "available": available,
-                    "shortage": float(required_qty) - available
-                })
-        
-        # If there are shortages, return error
-        if shortages:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": "Insufficient stock for production",
-                    "shortages": shortages
-                }
-            )
-        
-        # Second pass: Deduct from stock and create movements
-        lines_result = await session.execute(
-            select(BOMLine, RawMaterial)
-            .join(RawMaterial, BOMLine.raw_material_id == RawMaterial.id)
-            .where(BOMLine.bom_id == bom.id)
-        )
-        
-        for line, raw_material in lines_result:
-            required_qty = Decimal(str(request.quantity)) * line.qty_per_unit
-            
-            # Consume the material. The old code dereferenced stock_level
-            # without a null check (AttributeError when the item had never
-            # been stocked in that warehouse) and used movement_type
-            # 'PRODUCTION', which no reader recognised -- so those movements
-            # counted toward neither inbound nor outbound in any replay.
-            await apply_stock_movement(
-                session,
-                warehouse_id=UUID(request.warehouse_id),
-                raw_material_id=raw_material.id,
-                movement_type='PRODUCTION_OUT',
-                quantity=required_qty,
-                unit_cost=raw_material.unit_cost,
-                reference=f"Production: {request.quantity} units of product {request.product_id}",
-                notes=request.notes or "Raw material consumed for production",
-                created_by=current_user.id,
-            )
-            remaining = await get_available_stock(
-                session,
-                warehouse_id=UUID(request.warehouse_id),
-                raw_material_id=raw_material.id,
-            )
+    """Approve a run and issue what the store can supply.
 
-            deductions.append({
-                "raw_material_name": raw_material.name,
-                "quantity_deducted": float(required_qty),
-                "unit": raw_material.unit or 'unit',
-                "remaining_stock": float(remaining)
-            })
-        
-        # Get product details
-        product_result = await session.execute(select(Product).where(Product.id == UUID(request.product_id)))
-        product = product_result.scalars().first()
-        
-        await session.commit()
-        
-        return {
-            "success": True,
-            "message": f"Production approved and raw materials deducted for {request.quantity} units of {product.name}",
-            "product_id": str(product.id),
-            "product_name": product.name,
-            "quantity_produced": request.quantity,
-            "warehouse_id": request.warehouse_id,
-            "deductions": deductions
-        }
-    except HTTPException:
-        await session.rollback()
-        raise
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail=f"Error approving production: {str(e)}")
+    A shortage no longer refuses the approval. Refusing stopped the
+    paperwork, not the factory: production happened anyway and the system
+    found out afterwards, or never. Now the run is approved WITH A REASON,
+    whatever is in the store is issued, and the rest stays visibly owed until
+    it arrives.
+
+    The reason is not politeness. An override nobody has to justify is an
+    override nobody can question, and this one commits the company to buying
+    materials.
+    """
+    result = await production_runs.approve(
+        session,
+        product_id=UUID(request.product_id),
+        quantity=request.quantity,
+        warehouse_id=UUID(request.warehouse_id),
+        actor=user, reason=request.reason, notes=request.notes)
+    await session.commit()
+    return result
+
+
+@router.get('/production-runs/outstanding')
+async def outstanding_production_runs(
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """Runs approved short, and whether the missing material has arrived yet."""
+    return await production_runs.outstanding(session)
+
+
+@router.get('/production-runs/{order_id}')
+async def production_run_detail(
+    order_id: str,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """One run: planned, issued, actually used, and who decided what."""
+    return await production_runs.detail(session, order_id=UUID(order_id))
+
+
+@router.post('/production-runs/{order_id}/top-up')
+async def top_up_production_run(
+    order_id: str,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """Issue outstanding materials now that stock has arrived.
+
+    Deducts what is still owed, never the full requirement again.
+    """
+    result = await production_runs.top_up(
+        session, order_id=UUID(order_id), actor=user)
+    await session.commit()
+    return result
+
+
+@router.post('/production-runs/{order_id}/actuals')
+async def record_production_actuals(
+    order_id: str,
+    request: RecordActualsRequest,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """Record what was really added, once the batch is made.
+
+    Stock moves by the DIFFERENCE between what was actually used and what has
+    already been issued. More was used -> the extra comes out; less -> the
+    remainder goes back. Deducting the actual in full would charge the store
+    twice for everything already handed over.
+    """
+    result = await production_runs.record_actuals(
+        session, order_id=UUID(order_id), actuals=request.actuals,
+        quantity_produced=request.quantity_produced, actor=user,
+        note=request.note)
+    await session.commit()
+    return result
 
 
 @router.get('/products-with-bom')
