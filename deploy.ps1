@@ -317,6 +317,11 @@ $backendFiles = @(
     'backend/alembic/versions/a2023456789z_production_output.py',
     'backend/alembic/versions/b2023456789a_status_case.py',
 
+    # Chain of custody: release, transit, acceptance.
+    'backend/alembic/versions/c2023456789b_custody_chain.py',
+    'backend/app/services/custody.py',
+    'backend/app/api/custody.py',
+
     'backend/requirements.txt'
 )
 

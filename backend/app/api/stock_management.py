@@ -5,6 +5,7 @@ from sqlalchemy import func, and_, or_, case, text
 from typing import Optional, List
 from uuid import UUID
 from datetime import datetime, date, timedelta, timezone
+import uuid
 from decimal import Decimal
 from pydantic import BaseModel
 
@@ -551,7 +552,20 @@ async def transfer_product(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(require_authenticated_user),
 ):
-    """Transfer product quantity from one warehouse to another atomically"""
+    """Transfer product quantity from one warehouse to another atomically.
+
+    SINGLE PARTY, AND RECORDED AS SUCH
+    One person moves the stock and it arrives instantly. There is no release
+    and no acceptance, so this is not a chain of custody -- use
+    /api/custody/dispatch for anything that needs two signatures.
+
+    It used to write NO header row at all, which made every transfer done
+    this way invisible to the transfer list, the receive queue and every
+    report. Stock moved and nothing recorded that it had. A header row is now
+    written with `dispatched_by` and `received_by` left NULL, because nobody
+    released these goods and nobody accepted them -- claiming otherwise would
+    be worse than the gap it replaces.
+    """
     if request.from_warehouse_id == request.to_warehouse_id:
         raise HTTPException(status_code=400, detail="Source and destination warehouse must differ")
 
@@ -573,6 +587,44 @@ async def transfer_product(
             created_by=current_user.id,
         )
 
+        # The header, so this movement is visible everywhere transfers are
+        # listed. transfer_kind WAREHOUSE and no dispatcher/receiver: the
+        # record says plainly that this was one person, not a hand-off.
+        transfer_id = uuid.uuid4()
+        number = f"TRF-{datetime.now(timezone.utc).strftime('%y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+        await session.execute(
+            text("""INSERT INTO warehouse_transfers
+                        (id, transfer_number, from_warehouse_id,
+                         to_warehouse_id, product_id, quantity, reason,
+                         status, transfer_kind, notes, created_by,
+                         created_at, updated_at)
+                    VALUES (:i, :n, :f, :t, :p, :q, :r, 'completed',
+                            'WAREHOUSE', :notes, :by, NOW(), NOW())"""),
+            {"i": str(transfer_id), "n": number,
+             "f": str(request.from_warehouse_id),
+             "t": str(request.to_warehouse_id),
+             "p": str(request.product_id), "q": float(request.quantity),
+             "r": (request.reference or "Direct warehouse transfer"),
+             "notes": request.notes, "by": str(current_user.id)})
+        await session.execute(
+            text("""INSERT INTO stock_transfer_lines
+                        (transfer_id, product_id, dispatched_quantity,
+                         received_quantity)
+                    VALUES (:t, :p, :q, :q)"""),
+            {"t": str(transfer_id), "p": str(request.product_id),
+             "q": float(request.quantity)})
+        await session.execute(
+            text("""INSERT INTO stock_transfer_events
+                        (transfer_id, event, to_status, detail,
+                         actor_id, actor_name, actor_role)
+                    VALUES (:t, 'RECEIVED', 'completed',
+                            'Direct transfer: moved and arrived in one step, by one person.',
+                            :ai, :an, :ar)"""),
+            {"t": str(transfer_id), "ai": str(current_user.id),
+             "an": (getattr(current_user, "full_name", None)
+                    or getattr(current_user, "username", None)),
+             "ar": getattr(current_user, "role", None)})
+
         src_new = await get_available_stock(
             session, warehouse_id=request.from_warehouse_id, product_id=request.product_id)
         dst_new = await get_available_stock(
@@ -583,13 +635,12 @@ async def transfer_product(
         return {
             "success": True,
             "message": f"Transferred {request.quantity} units",
+            "transfer_number": number,
             "from_warehouse_new_level": float(src_new),
             "to_warehouse_new_level": float(dst_new),
             "out_movement_id": str(out_movement_id),
             "in_movement_id": str(in_movement_id)
         }
-    except HTTPException:
-        raise
     except HTTPException:
         await session.rollback()
         raise

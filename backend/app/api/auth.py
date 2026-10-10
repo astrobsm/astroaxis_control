@@ -223,7 +223,7 @@ require_distribution_access = require_roles(*DISTRIBUTION_ROLES)
 @router.post("/register")
 async def register(user_data: UserRegister, db: AsyncSession = Depends(get_session)):
     """Register a new user"""
-    valid_roles = ["admin", "sales_staff", "marketer", "customer_care", "production_staff", "warehouse_logistics"]
+    valid_roles = ["admin", "sales_staff", "marketer", "customer_care", "production_staff", "warehouse_logistics", "factory_supervisor"]
     if user_data.role not in valid_roles:
         raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(valid_roles)}")
 
@@ -796,7 +796,7 @@ class UpdateRoleRequest(BaseModel):
 @router.put("/users/{user_id}/role")
 async def update_user_role(user_id: UUID, body: UpdateRoleRequest, db: AsyncSession = Depends(get_session), _admin: User = Depends(require_admin)):
     """Update a user's role"""
-    valid_roles = ["admin", "sales_staff", "marketer", "customer_care", "production_staff", "warehouse_logistics"]
+    valid_roles = ["admin", "sales_staff", "marketer", "customer_care", "production_staff", "warehouse_logistics", "factory_supervisor"]
     if body.role not in valid_roles:
         raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(valid_roles)}")
     try:

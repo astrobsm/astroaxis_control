@@ -89,12 +89,12 @@ KINDS: dict[str, dict] = {
     "SALES_TO_VEHICLE": {
         "label": "Goods loaded onto a vehicle for delivery",
         "release": ("admin", "sales_staff"),
-        "accept": ("admin", "logistics_staff", "sales_staff"),
+        "accept": ("admin", "warehouse_logistics", "sales_staff"),
     },
     "DAMAGE_RETURN": {
         "label": "Damaged goods returned to a damage store",
         "release": ("admin", "factory_supervisor", "sales_staff",
-                    "production_staff", "logistics_staff"),
+                    "production_staff", "warehouse_logistics"),
         "accept": ("admin", "factory_supervisor", "sales_staff"),
     },
     "WAREHOUSE": {

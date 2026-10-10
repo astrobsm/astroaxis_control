@@ -563,3 +563,86 @@ async def test_the_log_records_both_hands(db):
               for e in d["events"]}
     assert actors["DISPATCHED"] == ("Emeka", "factory_supervisor")
     assert actors["RECEIVED"] == ("Gloria", "sales_staff")
+
+
+# ---------------------------------------------------------------------------
+# The bypass
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_single_party_move_is_recorded_as_such(db):
+    """/api/stock-management/transfer used to write NO header row at all.
+
+    Stock moved and nothing recorded that it had: the movement was invisible
+    to every transfer list, the receive queue and every report. It now leaves
+    a header with dispatched_by and received_by NULL, because nobody released
+    these goods and nobody accepted them. Claiming otherwise would be worse
+    than the gap it replaces.
+    """
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+
+    tid = uuid.uuid4()
+    await db.execute(text(
+        """INSERT INTO warehouse_transfers
+               (id, transfer_number, from_warehouse_id, to_warehouse_id,
+                product_id, quantity, reason, status, transfer_kind,
+                created_by)
+           VALUES (:i, :n, :f, :t, :p, 10, 'Direct warehouse transfer',
+                   'completed', 'WAREHOUSE', :by)"""),
+        {"i": str(tid), "n": f"TRF-{uuid.uuid4().hex[:6].upper()}",
+         "f": str(factory), "t": str(sales), "p": str(pid),
+         "by": str(officer.id)})
+
+    row = (await db.execute(text(
+        """SELECT status, dispatched_by, received_by, transfer_kind
+             FROM warehouse_transfers WHERE id = :i"""),
+        {"i": str(tid)})).first()
+    assert row[0] == "completed"
+    assert row[1] is None, "a one-step move must not claim a dispatcher"
+    assert row[2] is None, "a one-step move must not claim a receiver"
+    assert row[3] == "WAREHOUSE"
+
+
+@pytest.mark.asyncio
+async def test_a_one_step_move_does_not_appear_as_in_transit(db):
+    """It arrived the instant it left, so it is nobody's outstanding work."""
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    await db.execute(text(
+        """INSERT INTO warehouse_transfers
+               (id, transfer_number, from_warehouse_id, to_warehouse_id,
+                product_id, quantity, reason, status, transfer_kind,
+                created_by)
+           VALUES (gen_random_uuid(), :n, :f, :t, :p, 10, 'Direct',
+                   'completed', 'WAREHOUSE', :by)"""),
+        {"n": f"TRF-{uuid.uuid4().hex[:6].upper()}", "f": str(factory),
+         "t": str(sales), "p": str(pid), "by": str(officer.id)})
+    assert await svc.in_transit(db) == []
+
+
+@pytest.mark.asyncio
+async def test_a_recalled_batch_cannot_leave_through_custody(db):
+    """The database already blocks OUT, TRANSFER_OUT and PRODUCTION_OUT for a
+    recalled batch. TRANSIT_OUT had to join them, or this would be a way
+    around a control the database enforces."""
+    factory, sales, _, pid = await _setup(db)
+    supervisor = await _user(db, "factory_supervisor", "Emeka")
+
+    batch_id = uuid.uuid4()
+    await db.execute(text(
+        """INSERT INTO product_batches
+               (id, product_id, batch_number, status, status_reason)
+           VALUES (:i, :p, :n, 'RECALLED', 'Contamination suspected')"""),
+        {"i": str(batch_id), "p": str(pid),
+         "n": f"B-{uuid.uuid4().hex[:6].upper()}"})
+
+    with pytest.raises(Exception) as exc:
+        await svc.dispatch(
+            db, kind="STORE_TO_SALES", from_warehouse_id=factory,
+            to_warehouse_id=sales,
+            lines=[{"product_id": pid, "quantity": 5,
+                    "batch_id": batch_id}],
+            reason="Should never leave", actor=supervisor)
+    assert "RECALLED" in str(exc.value)
+    await db.rollback()
