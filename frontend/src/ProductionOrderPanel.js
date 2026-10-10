@@ -88,12 +88,151 @@ async function download(url, fallbackName, notify) {
 
 // ---------------------------------------------------------------------------
 
+// Actual raw material usage, typed back off the printed sheet.
+//
+// WHY IT IS NOT DERIVED
+// ---------------------
+// The recipe says 159.309 kg of paraffin. The operator poured what the scale
+// said. Only one of those is a fact about this batch, and the system cannot
+// work it out -- somebody carries the sheet back and types it in.
+//
+// Pre-filled with what was issued, because most lines match and the ones that
+// do not are the only ones worth anybody's attention. Stock moves by the
+// DIFFERENCE between what is typed and what has already left the store, so
+// nothing is deducted twice.
+function MaterialsForm({ data, orderId, onDone, onCancel, notify }) {
+  const materials = data.materials || [];
+  const [values, setValues] = useState(() => {
+    const seed = {};
+    materials.forEach((m) => {
+      seed[m.raw_material_id] = String(
+        m.quantity_consumed != null ? m.quantity_consumed
+          : (m.deducted_quantity != null && Number(m.deducted_quantity) > 0
+            ? m.deducted_quantity : m.quantity_required));
+    });
+    return seed;
+  });
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    const actuals = {};
+    for (const [k, v] of Object.entries(values)) {
+      const n = Number(v);
+      if (v === '' || Number.isNaN(n) || n < 0) {
+        notify?.('Every quantity must be a number of zero or more', 'error');
+        return;
+      }
+      actuals[k] = n;
+    }
+    setBusy(true);
+    try {
+      const r = await req(`/api/bom/production-runs/${orderId}/actuals`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actuals, note: note || null }),
+      });
+      notify?.(r.detail, 'success');
+      onDone?.(r);
+    } catch (e) { notify?.(e.message, 'error'); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div>
+      <Banner tone="info" title="Enter what was actually used">
+        Stock moves by the <strong>difference</strong> between what you type and
+        what has already been issued &mdash; more comes out of the store, less
+        goes back in. Nothing is deducted twice, so this is safe to correct.
+      </Banner>
+
+      <div style={{ overflowX: 'auto', marginTop: space(1.5) }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead>
+            <tr style={{ background: color.bg }}>
+              <th style={th()}>Material</th>
+              <th style={th()}>Unit</th>
+              <th style={th('right')}>Recipe says</th>
+              <th style={th('right')}>Already issued</th>
+              <th style={th('right')}>Actually used</th>
+              <th style={th('right')}>Variance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {materials.map((m) => {
+              const actual = Number(values[m.raw_material_id] ?? 0);
+              const variance = actual - Number(m.quantity_required || 0);
+              const off = Math.abs(variance) > 1e-9;
+              return (
+                <tr key={m.raw_material_id}>
+                  <td style={td()}>{m.material}</td>
+                  <td style={{ ...td(), color: color.textSecondary }}>{m.unit || '—'}</td>
+                  <td style={td('right')}>{num(m.quantity_required)}</td>
+                  <td style={{ ...td('right'), color: color.textSecondary }}>
+                    {num(m.deducted_quantity)}
+                  </td>
+                  <td style={{ ...td('right'), width: 140 }}>
+                    <input
+                      style={{ ...inputStyle, textAlign: 'right' }}
+                      inputMode="decimal"
+                      value={values[m.raw_material_id] ?? ''}
+                      onChange={(e) => setValues({
+                        ...values, [m.raw_material_id]: e.target.value })}
+                    />
+                  </td>
+                  <td style={{
+                    ...td('right'),
+                    color: off ? (variance > 0 ? color.danger : color.warning)
+                      : color.textMuted,
+                    fontWeight: off ? 600 : 400,
+                  }}>
+                    {off ? (variance > 0 ? '+' : '') + num(variance) : '—'}
+                  </td>
+                </tr>
+              );
+            })}
+            {materials.length === 0 && (
+              <tr><td style={td()} colSpan={6}>
+                This order has no components recorded against it.
+              </td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div style={{ marginTop: space(2) }}>
+        <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>
+          Note (why the figures differ, if they do)
+        </div>
+        <input style={inputStyle} value={note}
+               onChange={(e) => setNote(e.target.value)}
+               placeholder="e.g. spillage during transfer" />
+      </div>
+
+      <div style={{ marginTop: space(2), display: 'flex', gap: space(1) }}>
+        <Btn onClick={save} disabled={busy || materials.length === 0}>
+          Record materials used
+        </Btn>
+        <Btn variant="secondary" onClick={onCancel} disabled={busy}>
+          Back to details
+        </Btn>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
 function OutputForm({ data, orderId, onDone, onCancel, notify }) {
   const planned = Number(data.order.quantity_planned || 0);
   const [good, setGood] = useState('');
   const [damaged, setDamaged] = useState('0');
   const [reason, setReason] = useState('');
+  const [batchNo, setBatchNo] = useState('');
   const [busy, setBusy] = useState(false);
+  // Orders from the older module carry no batch. One is generated if this is
+  // left blank, because finished goods with no batch cannot be recalled.
+  const needsBatch = !data.order.batch_number;
 
   const g = Number(good || 0);
   const d = Number(damaged || 0);
@@ -121,6 +260,7 @@ function OutputForm({ data, orderId, onDone, onCancel, notify }) {
           quantity_good: g,
           quantity_damaged: d,
           damage_reason: d > 0 ? reason.trim() : null,
+          batch_number: needsBatch && batchNo.trim() ? batchNo.trim() : null,
         }),
       });
       notify?.(r.detail, 'success');
@@ -145,12 +285,24 @@ function OutputForm({ data, orderId, onDone, onCancel, notify }) {
       )}
 
       <Banner tone="info" title="Good units go to stock, damaged units do not">
-        Good output enters stock
-        {data.order.batch_number
-          ? <> against batch <strong>{data.order.batch_number}</strong>, so it can be traced in a recall</>
-          : ' (this order has no batch number, so the goods cannot be traced to a batch)'}.
-        Damaged output is written off and never becomes sellable.
+        Good output enters stock against batch{' '}
+        <strong>{data.order.batch_number || (batchNo.trim() || 'a number generated now')}</strong>,
+        so it can be traced in a recall. Damaged output is written off and never
+        becomes sellable.
       </Banner>
+
+      {needsBatch && (
+        <div style={{ marginTop: space(1.5) }}>
+          <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>
+            Batch number <span style={{ color: color.textMuted }}>
+              (leave blank and one will be generated)
+            </span>
+          </div>
+          <input style={inputStyle} value={batchNo}
+                 onChange={(e) => setBatchNo(e.target.value)}
+                 placeholder="e.g. HWG-CTN-261010-01" />
+        </div>
+      )}
 
       <div style={{
         display: 'grid', gap: space(1.5), marginTop: space(1.5),
@@ -270,6 +422,16 @@ export default function ProductionOrderPanel({ orderId, onClose, notify }) {
     if (mode === 'output') {
       return (
         <OutputForm
+          data={data} orderId={orderId} notify={notify}
+          onCancel={() => setMode('details')}
+          onDone={() => { setMode('details'); load(); }}
+        />
+      );
+    }
+
+    if (mode === 'materials') {
+      return (
+        <MaterialsForm
           data={data} orderId={orderId} notify={notify}
           onCancel={() => setMode('details')}
           onDone={() => { setMode('details'); load(); }}
@@ -470,6 +632,12 @@ export default function ProductionOrderPanel({ orderId, onClose, notify }) {
                   {canApprove && (
                     <Btn size="sm" onClick={approve} disabled={busy}>
                       Approve &amp; issue materials
+                    </Btn>
+                  )}
+                  {(data.materials || []).length > 0 && (
+                    <Btn size="sm" variant="secondary"
+                         onClick={() => setMode('materials')}>
+                      Record materials used
                     </Btn>
                   )}
                   {canRecord && (

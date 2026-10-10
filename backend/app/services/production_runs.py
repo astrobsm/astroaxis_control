@@ -775,7 +775,7 @@ async def record_output(
     session: AsyncSession, *, order_id: UUID, quantity_good: float,
     quantity_damaged: float = 0, damage_reason: Optional[str] = None,
     warehouse_id: Optional[UUID] = None, expiry_date=None, actor=None,
-    notes: Optional[str] = None,
+    notes: Optional[str] = None, batch_number: Optional[str] = None,
 ) -> dict:
     """Record what the run produced. Good units become stock; damage is written off.
 
@@ -840,13 +840,50 @@ async def record_output(
         raise HTTPException(status_code=400,
                             detail="No warehouse to receive the output.")
 
+    # EVERY RUN LEAVES WITH A BATCH
+    # Orders created by the older production module carry none, and finished
+    # goods with no batch cannot be recalled -- a recall that cannot name the
+    # cartons is a recall of everything. So one is issued here if the order
+    # arrived without it: the operator's own number if they typed one,
+    # otherwise generated the same way the newer flow generates it.
+    batch_id = order["batch_id"]
+    batch_no = order["batch_number"]
+    if batch_id is None:
+        product = (await session.execute(
+            text("SELECT sku FROM products WHERE id = :p"),
+            {"p": str(order["product_id"])})).mappings().first()
+        number = (batch_number or "").strip() or await _batch_number(
+            session, sku=(product or {}).get("sku") or "BATCH")
+        if expiry_date is None:
+            months = int(await msg.get_setting(
+                session, "PRODUCT_SHELF_LIFE_MONTHS", 24) or 24)
+            expiry_date = date.today() + timedelta(
+                days=int(round(months * 30.44)))
+        made = await batches.create_batch(
+            session, product_id=order["product_id"], batch_number=number,
+            manufactured_on=date.today(), expiry_date=expiry_date,
+            origin="PRODUCTION",
+            origin_reference=str(order["order_number"]),
+            notes="Issued when output was recorded for "
+                  + str(order["order_number"]) + ".",
+            actor=actor)
+        batch_id = made["id"]
+        batch_no = number
+        await session.execute(
+            text("""UPDATE production_orders
+                       SET batch_id = :b, batch_number = :n
+                     WHERE id = :i"""),
+            {"b": batch_id, "n": number, "i": str(order_id)})
+        await _event(session, order_id=order_id, event="BATCH_ISSUED",
+                     actor=actor,
+                     detail="Batch " + number + " issued at output.")
+
     if good > 0:
         await apply_stock_movement(
             session, warehouse_id=store, product_id=order["product_id"],
             movement_type="PRODUCTION_IN", quantity=good,
-            reference=(str(order["order_number"]) + ": batch "
-                       + str(order["batch_number"])),
-            batch_id=order["batch_id"],
+            reference=(str(order["order_number"]) + ": batch " + str(batch_no)),
+            batch_id=batch_id,
             created_by=(actor.id if actor is not None else None))
 
     if damaged > 0:
@@ -878,19 +915,19 @@ async def record_output(
          "by": _actor_id(actor), "w": str(store), "exp": expiry_date,
          "notes": notes, "i": str(order_id)})
 
-    if order["batch_id"]:
+    if batch_id:
         await session.execute(
             text("""UPDATE product_batches
                        SET quantity_produced = :q, updated_at = NOW()
                      WHERE id = :b"""),
-            {"q": float(good), "b": str(order["batch_id"])})
+            {"q": float(good), "b": str(batch_id)})
 
     stats = performance(order["quantity_planned"], good, damaged)
 
     await _event(session, order_id=order_id, event="OUTPUT_RECORDED",
                  actor=actor, quantity=float(good),
                  detail=("%s good into stock against batch %s."
-                         % (good, order["batch_number"])))
+                         % (good, batch_no)))
     if damaged > 0:
         await _event(session, order_id=order_id, event="DAMAGE_RECORDED",
                      actor=actor, quantity=float(damaged),
@@ -912,11 +949,11 @@ async def record_output(
     loss = stats["loss_percentage_pct"]
     return {
         "order_number": order["order_number"],
-        "batch_number": order["batch_number"],
+        "batch_number": batch_no,
         "performance": stats,
         "detail": (
             "Recorded. " + str(good) + " good units are in stock under batch "
-            + str(order["batch_number"])
+            + str(batch_no)
             + (", " + str(damaged) + " written off" if damaged else "")
             + ". Yield "
             + ("%.1f%%" % eff if eff is not None else "n/a")

@@ -647,3 +647,110 @@ async def test_a_draft_still_has_to_be_approved_first(db):
             db, order_id=uuid.UUID(r["production_order_id"]),
             quantity_good=96, actor=user)
     assert "draft" in str(exc.value.detail)
+
+
+# ---------------------------------------------------------------------------
+# Every run leaves with a batch
+# ---------------------------------------------------------------------------
+
+async def _legacy_order(db, pid, wid, qty=100):
+    """An order shaped the way the older production module makes them."""
+    oid = uuid.uuid4()
+    await db.execute(text(
+        """INSERT INTO production_orders
+               (id, order_number, product_id, quantity_planned, status,
+                warehouse_id, output_warehouse_id)
+           VALUES (:i, :n, :p, :q, 'planned', :w, :w)"""),
+        {"i": str(oid), "n": f"PO-{uuid.uuid4().hex[:8].upper()}",
+         "p": str(pid), "q": qty, "w": str(wid)})
+    return oid
+
+
+@pytest.mark.asyncio
+async def test_an_order_with_no_batch_gets_one_at_output(db):
+    """Finished goods with no batch cannot be recalled."""
+    pid, wid, _ = await _setup(db)
+    user = await _user(db)
+    oid = await _legacy_order(db, pid, wid)
+
+    out = await svc.record_output(db, order_id=oid, quantity_good=95,
+                                  actor=user)
+    assert out["batch_number"], "no batch was issued"
+
+    stored = (await db.execute(text(
+        "SELECT batch_id, batch_number FROM production_orders WHERE id = :i"),
+        {"i": str(oid)})).first()
+    assert stored[0] is not None
+    assert stored[1] == out["batch_number"]
+
+    on_movement = (await db.execute(text(
+        """SELECT batch_id FROM stock_movements
+            WHERE product_id = :p AND movement_type = 'PRODUCTION_IN'"""),
+        {"p": str(pid)})).scalar()
+    assert str(on_movement) == str(stored[0])
+
+
+@pytest.mark.asyncio
+async def test_an_operators_own_batch_number_is_kept(db):
+    """If the number is already printed on the cartons, that is the number."""
+    pid, wid, _ = await _setup(db)
+    user = await _user(db)
+    oid = await _legacy_order(db, pid, wid)
+
+    out = await svc.record_output(db, order_id=oid, quantity_good=95,
+                                  batch_number="HAND-WRITTEN-001", actor=user)
+    assert out["batch_number"] == "HAND-WRITTEN-001"
+    stored = (await db.execute(text(
+        "SELECT batch_number FROM production_orders WHERE id = :i"),
+        {"i": str(oid)})).scalar()
+    assert stored == "HAND-WRITTEN-001"
+
+
+@pytest.mark.asyncio
+async def test_an_existing_batch_is_not_replaced(db):
+    """A run opened the new way already has its number on the paperwork."""
+    pid, wid, _ = await _setup(db)
+    user = await _user(db)
+    r = await svc.create_order(db, product_id=pid, quantity=100,
+                               warehouse_id=wid, actor=user)
+    oid = uuid.UUID(r["production_order_id"])
+    await svc.approve_order(db, order_id=oid, actor=user)
+
+    out = await svc.record_output(db, order_id=oid, quantity_good=95,
+                                  batch_number="IGNORE-ME", actor=user)
+    assert out["batch_number"] == r["batch_number"]
+
+
+@pytest.mark.asyncio
+async def test_the_issued_batch_records_what_it_produced(db):
+    pid, wid, _ = await _setup(db)
+    user = await _user(db)
+    oid = await _legacy_order(db, pid, wid)
+    out = await svc.record_output(db, order_id=oid, quantity_good=95,
+                                  actor=user)
+    made = (await db.execute(text(
+        """SELECT quantity_produced, origin, origin_reference
+             FROM product_batches WHERE batch_number = :n"""),
+        {"n": out["batch_number"]})).first()
+    assert Decimal(str(made[0])) == Decimal("95.000000")
+    assert made[1] == "PRODUCTION"
+
+
+@pytest.mark.asyncio
+async def test_actual_material_usage_can_be_recorded_on_a_legacy_order(db):
+    """The form for this was previously unreachable: it lived on a screen
+    that only listed runs still owed materials, so a fully issued run -- or
+    an order from the older module -- could never report what it used."""
+    pid, wid, ids = await _setup(db)
+    user = await _user(db)
+    r = await svc.create_order(db, product_id=pid, quantity=100,
+                               warehouse_id=wid, actor=user)
+    oid = uuid.UUID(r["production_order_id"])
+    await svc.approve_order(db, order_id=oid, actor=user)
+
+    out = await svc.record_actuals(db, order_id=oid,
+                                   actuals={str(ids[0]): 162}, actor=user)
+    v = out["variances"][0]
+    assert v["planned"] == pytest.approx(150.0)
+    assert v["actual"] == pytest.approx(162.0)
+    assert v["variance"] == pytest.approx(12.0)

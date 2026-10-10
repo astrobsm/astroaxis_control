@@ -60,6 +60,9 @@ class RecordOutputRequest(BaseModel):
     warehouse_id: Optional[str] = None
     expiry_date: Optional[str] = None
     notes: Optional[str] = None
+    # Only used when the order has no batch yet, which is the case for every
+    # order the older production module created. Left blank, one is generated.
+    batch_number: Optional[str] = None
 
 
 # Pydantic schemas
@@ -387,7 +390,8 @@ async def record_production_output(
         quantity_damaged=request.quantity_damaged,
         damage_reason=request.damage_reason,
         warehouse_id=UUID(request.warehouse_id) if request.warehouse_id else None,
-        expiry_date=expiry, actor=user, notes=request.notes)
+        expiry_date=expiry, actor=user, notes=request.notes,
+        batch_number=request.batch_number)
     await session.commit()
     return result
 
