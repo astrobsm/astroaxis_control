@@ -431,19 +431,6 @@ async def test_output_cannot_be_recorded_twice(db):
     assert await _product_stock(db, wid, pid) == Decimal("96.000000")
 
 
-@pytest.mark.asyncio
-async def test_output_needs_an_approved_order(db):
-    pid, wid, _ = await _setup(db)
-    user = await _user(db)
-    r = await svc.create_order(db, product_id=pid, quantity=100,
-                               warehouse_id=wid, actor=user)
-    with pytest.raises(HTTPException) as exc:
-        await svc.record_output(
-            db, order_id=uuid.UUID(r["production_order_id"]),
-            quantity_good=96, actor=user)
-    assert "approved" in str(exc.value.detail)
-
-
 # ---------------------------------------------------------------------------
 # Efficiency and loss
 # ---------------------------------------------------------------------------
@@ -605,3 +592,58 @@ async def test_orders_the_new_flow_creates_are_lower_case_too(db):
         "SELECT status FROM production_orders WHERE id = :i"),
         {"i": r["production_order_id"]})).scalar()
     assert stored == "approved"
+
+
+@pytest.mark.asyncio
+async def test_output_can_be_recorded_on_an_order_the_old_module_made(db):
+    """Orders from the older module sit at 'planned' and are never approved
+    through this service. Refusing them would mean every order made the old
+    way could never report what it produced."""
+    pid, wid, _ = await _setup(db)
+    user = await _user(db)
+    number = f"PO-{uuid.uuid4().hex[:8].upper()}"
+    oid = uuid.uuid4()
+    await db.execute(text(
+        """INSERT INTO production_orders
+               (id, order_number, product_id, quantity_planned, status,
+                warehouse_id, output_warehouse_id)
+           VALUES (:i, :n, :p, 100, 'planned', :w, :w)"""),
+        {"i": str(oid), "n": number, "p": str(pid), "w": str(wid)})
+
+    out = await svc.record_output(db, order_id=oid, quantity_good=95,
+                                  quantity_damaged=5,
+                                  damage_reason="Sealing fault", actor=user)
+    assert await _product_stock(db, wid, pid) == Decimal("95.000000")
+    assert out["performance"]["yield_efficiency_pct"] == pytest.approx(95.0)
+    # Nothing was ever issued against it, so the books do not balance and the
+    # result says so rather than leaving it to a stock count.
+    assert out["materials_untouched"] is True
+    assert "NOT been reduced" in out["warning"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_issued_materials_carries_no_warning(db):
+    pid, wid, _ = await _setup(db)
+    user = await _user(db)
+    r = await svc.create_order(db, product_id=pid, quantity=100,
+                               warehouse_id=wid, actor=user)
+    oid = uuid.UUID(r["production_order_id"])
+    await svc.approve_order(db, order_id=oid, actor=user)
+    out = await svc.record_output(db, order_id=oid, quantity_good=98,
+                                  actor=user)
+    assert out["materials_untouched"] is False
+    assert out["warning"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_draft_still_has_to_be_approved_first(db):
+    """'draft' is this module's own state and has an Approve button beside it."""
+    pid, wid, _ = await _setup(db)
+    user = await _user(db)
+    r = await svc.create_order(db, product_id=pid, quantity=100,
+                               warehouse_id=wid, actor=user)
+    with pytest.raises(HTTPException) as exc:
+        await svc.record_output(
+            db, order_id=uuid.UUID(r["production_order_id"]),
+            quantity_good=96, actor=user)
+    assert "draft" in str(exc.value.detail)

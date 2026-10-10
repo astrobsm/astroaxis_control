@@ -808,12 +808,20 @@ async def record_output(
                     + str(order["order_number"]) + ". Correct it rather than "
                     "recording it twice -- the first entry already put stock "
                     "on the shelf."))
-    if (order["status"] or "").upper() not in ("APPROVED", "IN_PROGRESS"):
+    # 'planned' is accepted because the older production module creates
+    # orders in that state and never approves them through this service.
+    # Refusing would mean every order made the old way could never report
+    # what it produced. 'draft' is NOT accepted: that is this module's own
+    # state and it has an Approve button standing right next to it.
+    if (order["status"] or "").lower() not in (
+            "planned", "approved", "in_progress"):
         raise HTTPException(
             status_code=400,
-            detail=("Output can only be recorded against an approved order. "
-                    + str(order["order_number"]) + " is "
-                    + str(order["status"]) + "."))
+            detail=("Output cannot be recorded against "
+                    + str(order["order_number"]) + ", which is "
+                    + str(order["status"]) + "."
+                    + (" Approve it first, which issues the materials."
+                       if (order["status"] or "").lower() == "draft" else "")))
 
     good = _money(quantity_good)
     damaged = _money(quantity_damaged)
@@ -889,6 +897,17 @@ async def record_output(
                      reason=(damage_reason or "").strip(),
                      detail="%s units written off." % damaged)
 
+    # Goods cannot appear from nothing. If nothing was ever issued against
+    # this order, raw material stock is untouched and the books will not
+    # balance -- said plainly rather than left for somebody to discover at a
+    # stock count.
+    issued = (await session.execute(
+        text("""SELECT COALESCE(sum(deducted_quantity), 0)
+                  FROM production_order_materials
+                 WHERE production_order_id = :o"""),
+        {"o": str(order_id)})).scalar()
+    materials_untouched = _money(issued) == 0
+
     eff = stats["yield_efficiency_pct"]
     loss = stats["loss_percentage_pct"]
     return {
@@ -903,6 +922,11 @@ async def record_output(
             + ("%.1f%%" % eff if eff is not None else "n/a")
             + ", loss "
             + ("%.1f%%" % loss if loss is not None else "n/a") + "."),
+        "materials_untouched": materials_untouched,
+        "warning": ("No materials were ever issued against this order, so raw "
+                    "material stock has NOT been reduced. The finished goods "
+                    "are on the shelf but nothing was consumed to make them."
+                    if materials_untouched else None),
     }
 
 

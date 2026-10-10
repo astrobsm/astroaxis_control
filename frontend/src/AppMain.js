@@ -26,6 +26,7 @@ import DeliveryDesk from './DeliveryDesk';
 import ConversationInbox from './ConversationInbox';
 import ProductionRuns from './ProductionRuns';
 import ProductionOrders from './ProductionOrders';
+import ProductionOrderPanel from './ProductionOrderPanel';
 import { HideStaffControl, HiddenBadge, HiddenStaffPanel, UserStaffLinks } from './StaffVisibility';
 import StaffEngagement from './StaffEngagement';
 // Lazy: the meeting module pulls in the conference UI, and most users
@@ -100,6 +101,8 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
 
  // Production & BOM state
  const [productionRequirements, setProductionRequirements] = useState(null);
+ // Which production order is open in the detail overlay, if any.
+ const [inspectOrderId, setInspectOrderId] = useState(null);
  const [bomLines, setBomLines] = useState([]);
  const [selectedWarehouse, setSelectedWarehouse] = useState('');
  const [allBoms, setAllBoms] = useState([]);
@@ -4442,10 +4445,18 @@ ${short}
  {(data.production||[]).map(order => (
  <tr key={order.id}>
  <td>{order.order_number || order.id}</td>
- <td>{order.product_name || order.product_id}</td>
+ {/* The orders endpoint returns product_id only, so the name is looked
+     up here. Showing a raw UUID tells nobody which product this is. */}
+ <td>{order.product_name
+      || ((data.products || []).find(p => p.id === order.product_id) || {}).name
+      || order.product_id}</td>
  <td>{order.quantity_planned || order.quantity_to_produce}</td>
  <td><span className={`status ${order.status}`}>{order.status}</span></td>
- <td className="actions"><button onClick={() => openForm('productionOrder', order)} className="btn-edit">Edit</button></td>
+ <td className="actions">
+ <button onClick={() => setInspectOrderId(order.id)} className="btn-view">View</button>
+ <button onClick={() => setInspectOrderId(order.id)} className="btn-primary" style={{marginLeft:6}}>Record Output</button>
+ <button onClick={() => openForm('productionOrder', order)} className="btn-edit" style={{marginLeft:6}}>Edit</button>
+ </td>
  </tr>
  ))}
  </tbody>
@@ -9412,6 +9423,14 @@ ${short}
  )}
 
  {/* Production Runs: materials still owed, and what was actually added. */}
+ {inspectOrderId && (
+ <ProductionOrderPanel
+ orderId={inspectOrderId}
+ notify={notify}
+ onClose={() => { setInspectOrderId(null); fetchData('production'); }}
+ />
+ )}
+
  {/* Production Orders: the full run, from paperwork to yield. */}
  {activeModule === 'productionOrders' && (
  <div className="module-content">
