@@ -75,6 +75,302 @@ function age(hours) {
 
 // ---------------------------------------------------------------------------
 
+// Releasing goods: pick a route, pick what is going, name who is carrying it.
+//
+// WHY THE ROUTE IS CHOSEN FIRST
+// -----------------------------
+// The kind of hand-off decides who may release it, who must accept it, and
+// which stores it runs between. Choosing it first means every later field
+// can be narrowed, and the person never fills in a form they are not allowed
+// to submit.
+//
+// WHY ITEMS ARE SEARCHED, NOT LISTED
+// ----------------------------------
+// There are 67 raw materials and 17 products. A dropdown of 84 things sorted
+// by nothing is slower than typing three letters.
+function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
+  const releasable = kinds.filter((k) => k.can_release);
+  const [kind, setKind] = useState(releasable[0]?.kind || '');
+  const [fromId, setFromId] = useState('');
+  const [toId, setToId] = useState('');
+  const [reason, setReason] = useState('');
+  const [carrier, setCarrier] = useState('');
+  const [carrierPhone, setCarrierPhone] = useState('');
+  const [vehicle, setVehicle] = useState('');
+  const [waybill, setWaybill] = useState('');
+  const [lines, setLines] = useState([]);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const chosen = kinds.find((k) => k.kind === kind);
+
+  // Raw materials and finished goods are different tables, and which one is
+  // relevant depends entirely on the route: nobody ships paraffin to a
+  // customer or cartons of gel to the production floor.
+  const wantsRawMaterials = ['GOODS_IN', 'RAW_TO_PRODUCTION'].includes(kind);
+
+  useEffect(() => {
+    const term = query.trim();
+    if (term.length < 2) { setResults([]); return; }
+    let cancelled = false;
+    setSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const url = wantsRawMaterials
+          ? `/api/raw-materials/?size=25&search=${encodeURIComponent(term)}`
+          : `/api/products/?size=25&search=${encodeURIComponent(term)}`;
+        const data = await req(url).catch(() => ({ items: [] }));
+        const items = Array.isArray(data) ? data : (data.items || []);
+        if (!cancelled) {
+          setResults(items.map((x) => ({
+            id: x.id,
+            name: x.name,
+            sku: x.sku,
+            unit: x.unit || x.uom || null,
+            isRaw: wantsRawMaterials,
+          })));
+        }
+      } finally { if (!cancelled) setSearching(false); }
+    }, 300);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [query, wantsRawMaterials]);
+
+  const addLine = (item) => {
+    if (lines.some((l) => l.id === item.id)) {
+      notify?.(`${item.name} is already on this release`, 'info');
+      return;
+    }
+    setLines([...lines, { ...item, quantity: '' }]);
+    setQuery('');
+    setResults([]);
+  };
+
+  const send = async () => {
+    if (!kind || !fromId || !toId) {
+      notify?.('Pick the route and both stores', 'error'); return;
+    }
+    if (fromId === toId) {
+      notify?.('A transfer needs two different stores', 'error'); return;
+    }
+    if (reason.trim().length < 3) {
+      notify?.('Say why these goods are moving', 'error'); return;
+    }
+    if (lines.length === 0) {
+      notify?.('Add at least one item', 'error'); return;
+    }
+    const payload = { kind, from_warehouse_id: fromId, to_warehouse_id: toId,
+                      reason: reason.trim(), lines: [],
+                      carrier_name: carrier || null,
+                      carrier_phone: carrierPhone || null,
+                      vehicle_details: vehicle || null,
+                      waybill_number: waybill || null };
+    for (const l of lines) {
+      const q = Number(l.quantity);
+      if (!q || Number.isNaN(q) || q <= 0) {
+        notify?.(`${l.name} needs a quantity above zero`, 'error'); return;
+      }
+      payload.lines.push(l.isRaw
+        ? { raw_material_id: l.id, quantity: q, unit: l.unit }
+        : { product_id: l.id, quantity: q, unit: l.unit });
+    }
+
+    setBusy(true);
+    try {
+      const r = await req('/api/custody/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      notify?.(r.detail, 'success');
+      onDone?.(r);
+    } catch (e) { notify?.(e.message, 'error'); }
+    finally { setBusy(false); }
+  };
+
+  if (releasable.length === 0) {
+    return (
+      <Card>
+        <Banner tone="info" title="Your role cannot release goods">
+          Releasing is restricted by the kind of hand-off. Ask an
+          administrator which role you need, or accept consignments other
+          people release to you.
+        </Banner>
+        <div style={{ marginTop: space(2) }}>
+          <Btn variant="secondary" onClick={onCancel}>Back</Btn>
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <div style={{ fontWeight: 650, fontSize: 15, marginBottom: space(1.5) }}>
+        Release goods
+      </div>
+
+      <Banner tone="warning" title="These goods leave the store immediately">
+        They arrive nowhere until somebody at the receiving end counts them
+        in. Until then they are in transit and belong to neither store, which
+        is what makes a consignment that never arrives impossible to miss.
+      </Banner>
+
+      <div style={{
+        display: 'grid', gap: space(1.5), marginTop: space(1.5),
+        gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+      }}>
+        <label>
+          <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>Hand-off</div>
+          <select style={inputStyle} value={kind}
+                  onChange={(e) => { setKind(e.target.value); setLines([]); }}>
+            {releasable.map((k) => (
+              <option key={k.kind} value={k.kind}>{k.label}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>From</div>
+          <select style={inputStyle} value={fromId}
+                  onChange={(e) => setFromId(e.target.value)}>
+            <option value="">Select a store…</option>
+            {warehouses.map((w) => (
+              <option key={w.id} value={w.id}>{w.name}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>To</div>
+          <select style={inputStyle} value={toId}
+                  onChange={(e) => setToId(e.target.value)}>
+            <option value="">Select a store…</option>
+            {warehouses.filter((w) => w.id !== fromId).map((w) => (
+              <option key={w.id} value={w.id}>{w.name}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>Why</div>
+          <input style={inputStyle} value={reason}
+                 onChange={(e) => setReason(e.target.value)}
+                 placeholder="e.g. replenishing the sales store" />
+        </label>
+      </div>
+
+      {chosen && (
+        <div style={{ fontSize: 12.5, color: color.textSecondary, marginTop: space(1) }}>
+          Will be accepted by: {chosen.accept_roles.join(', ')}. You cannot
+          accept it yourself.
+        </div>
+      )}
+
+      {/* Items */}
+      <div style={{ marginTop: space(2), fontWeight: 650, fontSize: 14 }}>
+        {wantsRawMaterials ? 'Raw materials' : 'Finished goods'} ({lines.length})
+      </div>
+      <div style={{ marginTop: space(1), position: 'relative' }}>
+        <input style={inputStyle} value={query}
+               onChange={(e) => setQuery(e.target.value)}
+               placeholder={`Search ${wantsRawMaterials ? 'raw materials' : 'products'} by name or code…`} />
+        {(results.length > 0 || searching) && (
+          <div style={{
+            position: 'absolute', zIndex: 20, left: 0, right: 0,
+            background: '#fff', border: `1px solid ${color.borderStrong}`,
+            borderRadius: radius.sm, marginTop: 4, maxHeight: 240,
+            overflowY: 'auto',
+          }}>
+            {searching && (
+              <div style={{ padding: space(1), fontSize: 12.5, color: color.textMuted }}>
+                Searching…
+              </div>
+            )}
+            {results.map((r) => (
+              <div key={r.id} onClick={() => addLine(r)}
+                   style={{
+                     padding: space(1), cursor: 'pointer', fontSize: 13,
+                     borderBottom: `1px solid ${color.border}`,
+                   }}>
+                {r.name}
+                <span style={{ color: color.textMuted }}>
+                  {r.sku ? ` · ${r.sku}` : ''}{r.unit ? ` · ${r.unit}` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {lines.length > 0 && (
+        <div style={{ overflowX: 'auto', marginTop: space(1.5) }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <thead>
+              <tr style={{ background: color.bg }}>
+                <th style={th()}>Item</th>
+                <th style={th()}>Unit</th>
+                <th style={th('right')}>Quantity</th>
+                <th style={th('right')}></th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => (
+                <tr key={l.id}>
+                  <td style={td()}>{l.name}</td>
+                  <td style={{ ...td(), color: color.textSecondary }}>{l.unit || '—'}</td>
+                  <td style={{ ...td('right'), width: 140 }}>
+                    <input style={{ ...inputStyle, textAlign: 'right' }}
+                           inputMode="decimal" value={l.quantity}
+                           onChange={(e) => {
+                             const next = [...lines];
+                             next[i] = { ...l, quantity: e.target.value };
+                             setLines(next);
+                           }} />
+                  </td>
+                  <td style={td('right')}>
+                    <Btn size="sm" variant="secondary"
+                         onClick={() => setLines(lines.filter((x) => x.id !== l.id))}>
+                      Remove
+                    </Btn>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Who is carrying it. Free text because a third-party driver has no
+          login, and inventing accounts for people who will never sign in
+          would be worse than recording their name. */}
+      <div style={{
+        display: 'grid', gap: space(1.5), marginTop: space(2),
+        gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+      }}>
+        {[['Carrier / driver', carrier, setCarrier, 'e.g. Musa Ibrahim'],
+          ['Phone', carrierPhone, setCarrierPhone, ''],
+          ['Vehicle', vehicle, setVehicle, 'e.g. Hiace ABC-123 XY'],
+          ['Waybill number', waybill, setWaybill, '']].map(
+          ([label, value, setter, placeholder]) => (
+            <label key={label}>
+              <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>
+                {label}
+              </div>
+              <input style={inputStyle} value={value}
+                     onChange={(e) => setter(e.target.value)}
+                     placeholder={placeholder} />
+            </label>
+          ))}
+      </div>
+
+      <div style={{ marginTop: space(2), display: 'flex', gap: space(1) }}>
+        <Btn onClick={send} disabled={busy}>Release goods</Btn>
+        <Btn variant="secondary" onClick={onCancel} disabled={busy}>Cancel</Btn>
+      </div>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
 function ReceiveForm({ run, onDone, onCancel, notify }) {
   const [counts, setCounts] = useState(() => {
     const seed = {};
@@ -384,17 +680,23 @@ export default function CustodyDesk({ notify }) {
   const [all, setAll] = useState(null);
   const [kinds, setKinds] = useState([]);
   const [receiving, setReceiving] = useState(null);
+  const [releasing, setReleasing] = useState(false);
+  const [warehouses, setWarehouses] = useState([]);
   const [err, setErr] = useState('');
 
   const load = useCallback(async () => {
     setErr('');
     try {
-      const [m, a, k] = await Promise.all([
+      const [m, a, k, w] = await Promise.all([
         req('/api/custody/awaiting-me'),
         req('/api/custody/in-transit'),
         req('/api/custody/kinds').catch(() => []),
+        req('/api/warehouses/?size=200').catch(() => ({ items: [] })),
       ]);
       setMine(m); setAll(a); setKinds(k);
+      const wlist = Array.isArray(w) ? w : (w.items || []);
+      setWarehouses(wlist.map((x) => ({ id: x.id, name: x.name }))
+                         .filter((x) => x.id));
     } catch (e) { setErr(e.message); }
   }, []);
 
@@ -402,6 +704,16 @@ export default function CustodyDesk({ notify }) {
 
   if (err) return <ErrorBox msg={err} />;
   if (!mine || !all) return <SkeletonCards n={3} />;
+
+  if (releasing) {
+    return (
+      <ReleaseForm
+        kinds={kinds} warehouses={warehouses} notify={notify}
+        onCancel={() => setReleasing(false)}
+        onDone={() => { setReleasing(false); load(); }}
+      />
+    );
+  }
 
   if (receiving) {
     return (
@@ -423,11 +735,19 @@ export default function CustodyDesk({ notify }) {
 
   return (
     <div>
-      <div style={{ display: 'flex', gap: space(1), marginBottom: space(2), flexWrap: 'wrap' }}>
-        {tabs.map(([k, label]) => (
-          <Btn key={k} size="sm" variant={tab === k ? 'primary' : 'secondary'}
-               onClick={() => setTab(k)}>{label}</Btn>
-        ))}
+      <div style={{
+        display: 'flex', justifyContent: 'space-between', gap: space(1),
+        marginBottom: space(2), flexWrap: 'wrap',
+      }}>
+        <div style={{ display: 'flex', gap: space(1), flexWrap: 'wrap' }}>
+          {tabs.map(([k, label]) => (
+            <Btn key={k} size="sm" variant={tab === k ? 'primary' : 'secondary'}
+                 onClick={() => setTab(k)}>{label}</Btn>
+          ))}
+        </div>
+        {canRelease.length > 0 && (
+          <Btn onClick={() => setReleasing(true)}>+ Release goods</Btn>
+        )}
       </div>
 
       {tab === 'mine' && (
