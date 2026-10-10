@@ -102,6 +102,10 @@ async function download(url, fallbackName, notify) {
 // nothing is deducted twice.
 function MaterialsForm({ data, orderId, onDone, onCancel, notify }) {
   const materials = data.materials || [];
+  // Nothing issued yet means this form IS the deduction. Saying so matters:
+  // a button that quietly empties a store is one nobody can predict.
+  const firstIssue = materials.length > 0
+    && materials.every((m) => Number(m.deducted_quantity || 0) === 0);
   const [values, setValues] = useState(() => {
     const seed = {};
     materials.forEach((m) => {
@@ -132,7 +136,7 @@ function MaterialsForm({ data, orderId, onDone, onCancel, notify }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ actuals, note: note || null }),
       });
-      notify?.(r.detail, 'success');
+      notify?.(r.detail, r.approved_now ? 'warning' : 'success');
       onDone?.(r);
     } catch (e) { notify?.(e.message, 'error'); }
     finally { setBusy(false); }
@@ -140,11 +144,20 @@ function MaterialsForm({ data, orderId, onDone, onCancel, notify }) {
 
   return (
     <div>
-      <Banner tone="info" title="Enter what was actually used">
-        Stock moves by the <strong>difference</strong> between what you type and
-        what has already been issued &mdash; more comes out of the store, less
-        goes back in. Nothing is deducted twice, so this is safe to correct.
-      </Banner>
+      {firstIssue ? (
+        <Banner tone="warning" title="This is the step that deducts the raw materials">
+          Nothing has left the store for this order yet, so saving here takes
+          the quantities below out of stock and marks the order approved.
+          Enter what actually went into the batch, not what the recipe says.
+        </Banner>
+      ) : (
+        <Banner tone="info" title="Enter what was actually used">
+          Stock moves by the <strong>difference</strong> between what you type
+          and what has already been issued &mdash; more comes out of the store,
+          less goes back in. Nothing is deducted twice, so this is safe to
+          correct.
+        </Banner>
+      )}
 
       <div style={{ overflowX: 'auto', marginTop: space(1.5) }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
@@ -153,7 +166,7 @@ function MaterialsForm({ data, orderId, onDone, onCancel, notify }) {
               <th style={th()}>Material</th>
               <th style={th()}>Unit</th>
               <th style={th('right')}>Recipe says</th>
-              <th style={th('right')}>Already issued</th>
+              <th style={th('right')}>{firstIssue ? 'Issued so far' : 'Already issued'}</th>
               <th style={th('right')}>Actually used</th>
               <th style={th('right')}>Variance</th>
             </tr>
@@ -211,7 +224,9 @@ function MaterialsForm({ data, orderId, onDone, onCancel, notify }) {
 
       <div style={{ marginTop: space(2), display: 'flex', gap: space(1) }}>
         <Btn onClick={save} disabled={busy || materials.length === 0}>
-          Record materials used
+          {firstIssue
+            ? 'Record usage & deduct from stock'
+            : 'Record materials used'}
         </Btn>
         <Btn variant="secondary" onClick={onCancel} disabled={busy}>
           Back to details
@@ -411,7 +426,11 @@ export default function ProductionOrderPanel({ orderId, onClose, notify }) {
 
   const order = data?.order;
   const status = (order?.status || '').toLowerCase();
-  const canApprove = ['draft'].includes(status);
+  // The backend accepts both. Only offering 'draft' meant every order the
+  // older module created -- which is all of them -- had no Approve button at
+  // all, and no way to issue its materials.
+  const canApprove = ['draft', 'planned'].includes(status)
+    && !order?.approved_at;
   const canRecord = ['planned', 'approved', 'in_progress'].includes(status)
     && !order?.output_recorded_at;
 
@@ -469,6 +488,20 @@ export default function ProductionOrderPanel({ orderId, onClose, notify }) {
             padding: `${space(1)} ${space(1.5)}`, borderRadius: radius.sm,
           }}>
             Approved short: {order.approval_reason}
+          </div>
+        )}
+
+        {materials.length > 0
+          && materials.every((m) => Number(m.deducted_quantity || 0) === 0)
+          && !order.output_recorded_at && (
+          <div style={{ marginBottom: space(1.5) }}>
+            <Banner tone="warning" title="No raw materials have been deducted yet">
+              Two ways to do this, and either is fine. <strong>Approve &amp;
+              issue materials</strong> takes the recipe quantities out of the
+              store now, and you reconcile afterwards. <strong>Record materials
+              used</strong> takes out exactly what you enter, which suits a
+              batch that has already been run.
+            </Banner>
           </div>
         )}
 

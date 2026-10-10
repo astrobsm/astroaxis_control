@@ -580,10 +580,11 @@ async def record_actuals(
         {"i": str(order_id)})).mappings().first()
     if order is None:
         raise HTTPException(status_code=404, detail="Production run not found.")
-    if order["approved_at"] is None:
-        raise HTTPException(
-            status_code=400,
-            detail="This run has not been approved, so nothing was used yet.")
+    # No approval check. Recording what was used IS the approval when nothing
+    # has been issued yet -- see `first_issue` below. Demanding approval
+    # first forced a plant that runs the batch and then writes it up to
+    # perform a step that means nothing to them, and there was no button for
+    # it on an order the older module created.
 
     lines = (await session.execute(
         text("""SELECT m.raw_material_id, m.quantity_required,
@@ -593,6 +594,18 @@ async def record_actuals(
                  WHERE m.production_order_id = :o"""),
         {"o": str(order_id)})).mappings().all()
     known = {str(l["raw_material_id"]): l for l in lines}
+
+    # TWO WAYS TO RUN A PLANT, AND BOTH ARE HONEST
+    # Either the store issues against a plan and the batch reconciles
+    # afterwards, or the batch is run and written up and the deduction
+    # happens then. The second is how a small plant actually works, and it
+    # needs no separate approval step: `delta = actual - already_issued`, and
+    # when nothing has been issued that IS the whole quantity.
+    #
+    # So this call doubles as the approval when it is the first thing to
+    # touch stock. Saying so matters -- an operation that silently approves
+    # an order is one nobody can predict.
+    first_issue = all(_money(l["deducted_quantity"]) == 0 for l in lines)
 
     unknown = [k for k in actuals if str(k) not in known]
     if unknown:
@@ -663,15 +676,31 @@ async def record_actuals(
                              if planned else None),
         })
 
+    # Status only moves to 'completed' once output is known. Recording what
+    # went IN does not mean the run is finished -- the cartons have not been
+    # counted yet, and a run marked complete disappears from the list before
+    # anybody records what it made.
+    approved_now = first_issue and order["approved_at"] is None
     await session.execute(
         text("""UPDATE production_orders
                    SET actuals_recorded_at = NOW(), actuals_recorded_by = :by,
                        quantity_produced = COALESCE(:qp, quantity_produced),
                        materials_deducted_at =
                            COALESCE(materials_deducted_at, NOW()),
-                       status = 'completed'
+                       approved_at = COALESCE(approved_at, NOW()),
+                       approved_by = COALESCE(approved_by, :by),
+                       approved_by_name = COALESCE(approved_by_name, :byn),
+                       status = CASE WHEN output_recorded_at IS NOT NULL
+                                     THEN 'completed' ELSE 'approved' END
                  WHERE id = :i"""),
-        {"by": _actor_id(actor), "qp": quantity_produced, "i": str(order_id)})
+        {"by": _actor_id(actor), "byn": _actor_name(actor),
+         "qp": quantity_produced, "i": str(order_id)})
+
+    if approved_now:
+        await _event(
+            session, order_id=order_id, event="APPROVED", actor=actor,
+            detail=("Approved by recording actual usage: the quantities "
+                    "entered were deducted from the store."))
 
     await _event(session, order_id=order_id, event="ACTUALS_RECORDED",
                  actor=actor, reason=note,
@@ -684,14 +713,21 @@ async def record_actuals(
 
     over = [v for v in variances if v["variance"] > 0]
     under = [v for v in variances if v["variance"] < 0]
+    total_out = sum(m["quantity"] for m in movements if m["direction"] == "out")
     return {
         "order_number": order["order_number"],
         "variances": variances,
         "movements": movements,
+        "approved_now": approved_now,
         "detail": (
-            f"Recorded. {len(over)} material(s) over the recipe, "
-            f"{len(under)} under. Stock has been adjusted by the difference "
-            f"only — nothing was deducted twice."),
+            (f"Recorded and deducted. {len(variances)} material(s) came out "
+             f"of the store at the quantities you entered, and "
+             f"{order['order_number']} is now approved. "
+             f"{len(over)} over the recipe, {len(under)} under.")
+            if approved_now else
+            (f"Recorded. {len(over)} material(s) over the recipe, "
+             f"{len(under)} under. Stock has been adjusted by the difference "
+             f"only — nothing was deducted twice.")),
     }
 
 

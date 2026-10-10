@@ -754,3 +754,90 @@ async def test_actual_material_usage_can_be_recorded_on_a_legacy_order(db):
     assert v["planned"] == pytest.approx(150.0)
     assert v["actual"] == pytest.approx(162.0)
     assert v["variance"] == pytest.approx(12.0)
+
+
+# ---------------------------------------------------------------------------
+# Recording usage IS the approval, when nothing was issued first
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_recording_usage_first_deducts_and_approves(db):
+    """The way a small plant actually works: run the batch, then write it up.
+
+    No separate approval step is needed, because `actual - already issued` is
+    the whole quantity when nothing has been issued.
+    """
+    pid, wid, ids = await _setup(db, stock=(500, 100))
+    user = await _user(db)
+    r = await svc.create_order(db, product_id=pid, quantity=100,
+                               warehouse_id=wid, actor=user)
+    oid = uuid.UUID(r["production_order_id"])
+
+    before = (await db.execute(text(
+        "SELECT current_stock FROM stock_levels WHERE raw_material_id = :r"),
+        {"r": str(ids[0])})).scalar()
+
+    out = await svc.record_actuals(db, order_id=oid,
+                                   actuals={str(ids[0]): 162}, actor=user)
+    assert out["approved_now"] is True
+    assert "deducted" in out["detail"]
+
+    after = (await db.execute(text(
+        "SELECT current_stock FROM stock_levels WHERE raw_material_id = :r"),
+        {"r": str(ids[0])})).scalar()
+    assert Decimal(str(before)) - Decimal(str(after)) == Decimal("162.000000")
+
+    row = (await db.execute(text(
+        """SELECT status, approved_at, approved_by_name
+             FROM production_orders WHERE id = :i"""),
+        {"i": str(oid)})).first()
+    assert row[0] == "approved", "the run is not finished until output is known"
+    assert row[1] is not None
+    assert row[2] == "Production Manager"
+
+
+@pytest.mark.asyncio
+async def test_output_can_still_be_recorded_after_usage(db):
+    """record_actuals used to set status='completed', which locked output out.
+
+    Recording what went IN does not mean the cartons have been counted.
+    """
+    pid, wid, ids = await _setup(db, stock=(500, 100))
+    user = await _user(db)
+    r = await svc.create_order(db, product_id=pid, quantity=100,
+                               warehouse_id=wid, actor=user)
+    oid = uuid.UUID(r["production_order_id"])
+
+    await svc.record_actuals(db, order_id=oid, actuals={str(ids[0]): 155},
+                             actor=user)
+    out = await svc.record_output(db, order_id=oid, quantity_good=97,
+                                  quantity_damaged=3,
+                                  damage_reason="Sealing fault", actor=user)
+    assert out["performance"]["yield_efficiency_pct"] == pytest.approx(97.0)
+    assert await _product_stock(db, wid, pid) == Decimal("97.000000")
+
+    status = (await db.execute(text(
+        "SELECT status FROM production_orders WHERE id = :i"),
+        {"i": str(oid)})).scalar()
+    assert status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_approving_first_then_usage_does_not_double_deduct(db):
+    """The other route still behaves: issue the recipe, reconcile after."""
+    pid, wid, ids = await _setup(db, stock=(500, 100))
+    user = await _user(db)
+    r = await svc.create_order(db, product_id=pid, quantity=100,
+                               warehouse_id=wid, actor=user)
+    oid = uuid.UUID(r["production_order_id"])
+    await svc.approve_order(db, order_id=oid, actor=user)
+
+    out = await svc.record_actuals(db, order_id=oid,
+                                   actuals={str(ids[0]): 162}, actor=user)
+    assert out["approved_now"] is False
+
+    left = (await db.execute(text(
+        "SELECT current_stock FROM stock_levels WHERE raw_material_id = :r"),
+        {"r": str(ids[0])})).scalar()
+    # 500 - 150 issued - 12 difference = 338, not 500 - 150 - 162.
+    assert Decimal(str(left)) == Decimal("338.000000")
