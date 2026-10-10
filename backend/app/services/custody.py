@@ -90,6 +90,17 @@ KINDS: dict[str, dict] = {
         "label": "Goods loaded onto a vehicle for delivery",
         "release": ("admin", "sales_staff"),
         "accept": ("admin", "warehouse_logistics", "sales_staff"),
+        # The ONE hand-off that moves no stock. Goods for a delivery leave
+        # stock_levels when the invoice is raised, in payment_tracking.py --
+        # services/delivery.py says so in capitals for the same reason.
+        # Deducting again at loading would take the same cartons out twice,
+        # quietly, in a way that is almost impossible to unpick afterwards
+        # because both deductions look legitimate.
+        #
+        # So this records the two signatures the manifest never had, and
+        # leaves the goods where the invoice put them.
+        "moves_stock": False,
+        "needs_manifest": True,
     },
     "DAMAGE_RETURN": {
         "label": "Damaged goods returned to a damage store",
@@ -184,7 +195,7 @@ async def dispatch(
     to_warehouse_id: UUID, lines: list, reason: str, actor=None,
     carrier_name: Optional[str] = None, carrier_phone: Optional[str] = None,
     vehicle_details: Optional[str] = None, waybill_number: Optional[str] = None,
-    notes: Optional[str] = None,
+    notes: Optional[str] = None, manifest_id: Optional[UUID] = None,
 ) -> dict:
     """Release goods. They leave the sender now and arrive on acceptance.
 
@@ -214,6 +225,22 @@ async def dispatch(
             detail="Say why these goods are moving. A movement nobody can "
                    "explain afterwards is the one worth explaining now.")
 
+    spec = KINDS[kind]
+    moves_stock = spec.get("moves_stock", True)
+    if spec.get("needs_manifest") and manifest_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail=("A van load belongs to a delivery run. Pick the manifest "
+                    "these goods are being loaded for, so the same cartons "
+                    "are not tracked in two places that can disagree."))
+    if manifest_id is not None:
+        exists = (await session.execute(
+            text("SELECT manifest_number FROM delivery_manifests "
+                 " WHERE id = :m"), {"m": str(manifest_id)})).scalar()
+        if not exists:
+            raise HTTPException(status_code=404,
+                                detail="That delivery manifest does not exist.")
+
     source = await _warehouse(session, from_warehouse_id)
     target = await _warehouse(session, to_warehouse_id)
 
@@ -226,15 +253,18 @@ async def dispatch(
                      reason, status, transfer_kind, notes,
                      created_by, dispatched_by, dispatched_by_name,
                      dispatched_at, carrier_name, carrier_phone,
-                     vehicle_details, waybill_number, created_at, updated_at)
+                     vehicle_details, waybill_number, manifest_id,
+                     moves_stock, created_at, updated_at)
                 VALUES (:i, :n, :f, :t, :r, 'in_transit', :k, :notes,
-                        :by, :by, :byn, NOW(), :cn, :cp, :vd, :wb,
-                        NOW(), NOW())"""),
+                        :by, :by, :byn, NOW(), :cn, :cp, :vd, :wb, :mf,
+                        :ms, NOW(), NOW())"""),
         {"i": str(transfer_id), "n": number, "f": str(from_warehouse_id),
          "t": str(to_warehouse_id), "r": reason.strip(), "k": kind,
          "notes": notes, "by": _id(actor), "byn": _name(actor),
          "cn": carrier_name, "cp": carrier_phone, "vd": vehicle_details,
-         "wb": waybill_number})
+         "wb": waybill_number,
+         "mf": str(manifest_id) if manifest_id else None,
+         "ms": moves_stock})
 
     recorded = []
     for raw in lines:
@@ -262,17 +292,19 @@ async def dispatch(
              "u": raw.get("unit"), "q": float(qty),
              "c": raw.get("unit_cost")})
 
-        # Out of the sender now. Waiting for acknowledgement before deducting
-        # would leave the sending store showing goods that are on a van.
-        await apply_stock_movement(
-            session, warehouse_id=from_warehouse_id,
-            product_id=UUID(str(product_id)) if product_id else None,
-            raw_material_id=UUID(str(material_id)) if material_id else None,
-            movement_type="TRANSIT_OUT", quantity=qty,
-            unit_cost=raw.get("unit_cost"),
-            batch_id=UUID(str(raw["batch_id"])) if raw.get("batch_id") else None,
-            reference=f"{number}: {source['name']} -> {target['name']}",
-            created_by=actor.id)
+        if moves_stock:
+            # Out of the sender now. Waiting for acknowledgement before
+            # deducting would leave the sending store showing goods that are
+            # on a van.
+            await apply_stock_movement(
+                session, warehouse_id=from_warehouse_id,
+                product_id=UUID(str(product_id)) if product_id else None,
+                raw_material_id=UUID(str(material_id)) if material_id else None,
+                movement_type="TRANSIT_OUT", quantity=qty,
+                unit_cost=raw.get("unit_cost"),
+                batch_id=UUID(str(raw["batch_id"])) if raw.get("batch_id") else None,
+                reference=f"{number}: {source['name']} -> {target['name']}",
+                created_by=actor.id)
         recorded.append({"quantity": float(qty)})
 
     await _event(session, transfer_id=transfer_id, event="CREATED",
@@ -293,9 +325,15 @@ async def dispatch(
         "to_warehouse": target["name"],
         "lines": len(recorded),
         "status": "in_transit",
-        "detail": (f"{number} released by {_name(actor)}. The goods are in "
-                   f"transit and belong to neither store until somebody at "
-                   f"{target['name']} accepts them."),
+        "moves_stock": moves_stock,
+        "detail": (
+            f"{number} released by {_name(actor)}. The goods are in transit "
+            f"and belong to neither store until somebody at {target['name']} "
+            f"accepts them."
+            if moves_stock else
+            f"{number} released by {_name(actor)}. This records who handed "
+            f"the goods over and who takes them; the stock itself left when "
+            f"the invoice was raised, so nothing is deducted again here."),
     }
 
 
@@ -388,15 +426,19 @@ async def receive(
             {"q": float(got), "c": condition, "i": line_id})
 
         if got > 0:
-            await apply_stock_movement(
-                session, warehouse_id=transfer["to_warehouse_id"],
-                product_id=line["product_id"],
-                raw_material_id=line["raw_material_id"],
-                movement_type="TRANSIT_IN", quantity=got,
-                unit_cost=line["unit_cost"], batch_id=line["batch_id"],
-                reference=(f"{transfer['transfer_number']}: accepted at "
-                           f"{transfer['to_name']}"),
-                created_by=actor.id)
+            # A van load adds nothing either: the goods never left
+            # stock_levels through this record, so they cannot arrive back
+            # into it. What is recorded is that the driver took them.
+            if transfer["moves_stock"]:
+                await apply_stock_movement(
+                    session, warehouse_id=transfer["to_warehouse_id"],
+                    product_id=line["product_id"],
+                    raw_material_id=line["raw_material_id"],
+                    movement_type="TRANSIT_IN", quantity=got,
+                    unit_cost=line["unit_cost"], batch_id=line["batch_id"],
+                    reference=(f"{transfer['transfer_number']}: accepted at "
+                               f"{transfer['to_name']}"),
+                    created_by=actor.id)
             landed.append({"line_id": line_id, "quantity": float(got)})
 
         if difference != 0:

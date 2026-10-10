@@ -323,6 +323,7 @@ $backendFiles = @(
     'backend/app/api/custody.py',
     'backend/alembic/versions/d2023456789c_approval_identity.py',
     'backend/alembic/versions/e2023456789d_movement_accountability.py',
+    'backend/alembic/versions/f2023456789e_custody_manifest.py',
 
     'backend/requirements.txt'
 )

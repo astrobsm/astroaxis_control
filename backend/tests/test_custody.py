@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS stock_movements (
     created_by UUID, batch_id UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
+CREATE TABLE IF NOT EXISTS delivery_manifests (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    manifest_number VARCHAR(64) UNIQUE NOT NULL,
+    delivery_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    logistics_officer VARCHAR(255) NOT NULL DEFAULT 'unassigned',
+    driver_name VARCHAR(255),
+    status VARCHAR(30) NOT NULL DEFAULT 'preparing',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 CREATE TABLE IF NOT EXISTS app_settings (
     key VARCHAR(80) PRIMARY KEY, value TEXT,
     value_type VARCHAR(12) NOT NULL DEFAULT 'STRING', description TEXT,
@@ -134,6 +143,7 @@ async def db():
         c.commit()
         _apply(c, "b7890123456a_product_batches.py")
         _apply(c, "c2023456789b_custody_chain.py")
+        _apply(c, "f2023456789e_custody_manifest.py")
         c.commit()
     seng.dispose()
     eng = create_async_engine(TEST_DB, future=True)
@@ -646,3 +656,125 @@ async def test_a_recalled_batch_cannot_leave_through_custody(db):
             reason="Should never leave", actor=supervisor)
     assert "RECALLED" in str(exc.value)
     await db.rollback()
+
+
+# ---------------------------------------------------------------------------
+# Loading a van: custody without a stock movement
+# ---------------------------------------------------------------------------
+
+async def _manifest(db):
+    mid = uuid.uuid4()
+    await db.execute(text(
+        """INSERT INTO delivery_manifests
+               (id, manifest_number, logistics_officer, driver_name)
+           VALUES (:i, :n, 'Gloria', 'Musa')"""),
+        {"i": str(mid), "n": f"MF-{uuid.uuid4().hex[:8].upper()}"})
+    return mid
+
+
+@pytest.mark.asyncio
+async def test_loading_a_van_does_not_deduct_stock_again(db):
+    """The invoice already took these cartons out of stock_levels.
+
+    Deducting again at loading would remove the same goods twice, quietly,
+    in a way that is almost impossible to unpick afterwards because both
+    deductions look legitimate.
+    """
+    factory, sales, _, pid = await _setup(db, stock=500)
+    officer = await _user(db, "sales_staff", "Gloria")
+    mid = await _manifest(db)
+
+    before = await _level(db, sales, product=pid)
+
+    out = await svc.dispatch(
+        db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+        to_warehouse_id=factory,
+        lines=[{"product_id": pid, "quantity": 20, "unit": "CTN"}],
+        reason="Loading for the Jos run", actor=officer,
+        carrier_name="Musa", manifest_id=mid)
+
+    assert out["moves_stock"] is False
+    assert "nothing is deducted again" in out["detail"]
+    assert await _level(db, sales, product=pid) == before, \
+        "the van load deducted stock the invoice had already taken"
+
+
+@pytest.mark.asyncio
+async def test_the_driver_still_has_to_sign_for_them(db):
+    """The point of the record: two names, which the manifest never had."""
+    factory, sales, _, pid = await _setup(db, stock=500)
+    officer = await _user(db, "sales_staff", "Gloria")
+    driver = await _user(db, "warehouse_logistics", "Musa")
+    mid = await _manifest(db)
+
+    out = await svc.dispatch(
+        db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+        to_warehouse_id=factory,
+        lines=[{"product_id": pid, "quantity": 20}],
+        reason="Loading for the Jos run", actor=officer, manifest_id=mid)
+    lines = (await db.execute(text(
+        "SELECT id FROM stock_transfer_lines WHERE transfer_id = :t"),
+        {"t": out["transfer_id"]})).scalars().all()
+
+    before = await _level(db, factory, product=pid)
+    got = await svc.receive(db, transfer_id=uuid.UUID(out["transfer_id"]),
+                            lines={str(lines[0]): 20}, actor=driver)
+    assert got["received_by"] == "Musa"
+    assert await _level(db, factory, product=pid) == before, \
+        "accepting a van load added stock that never left"
+
+
+@pytest.mark.asyncio
+async def test_a_van_load_without_a_manifest_is_refused(db):
+    """Otherwise the same cartons are tracked in two places that disagree."""
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    with pytest.raises(HTTPException) as exc:
+        await svc.dispatch(
+            db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+            to_warehouse_id=factory,
+            lines=[{"product_id": pid, "quantity": 20}],
+            reason="Loading", actor=officer)
+    assert "manifest" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_a_manifest_that_does_not_exist_is_refused(db):
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    with pytest.raises(HTTPException) as exc:
+        await svc.dispatch(
+            db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+            to_warehouse_id=factory,
+            lines=[{"product_id": pid, "quantity": 20}],
+            reason="Loading", actor=officer, manifest_id=uuid.uuid4())
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_the_database_refuses_a_van_load_that_claims_to_move_stock(db):
+    """The service can be bypassed; the CHECK cannot."""
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    mid = await _manifest(db)
+    out = await svc.dispatch(
+        db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+        to_warehouse_id=factory,
+        lines=[{"product_id": pid, "quantity": 20}],
+        reason="Loading", actor=officer, manifest_id=mid)
+    with pytest.raises(Exception) as exc:
+        await db.execute(text(
+            "UPDATE warehouse_transfers SET moves_stock = TRUE WHERE id = :i"),
+            {"i": out["transfer_id"]})
+    assert "ck_transfer_vehicle_no_stock" in str(exc.value)
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_every_other_hand_off_still_moves_stock(db):
+    """Only the van load is exempt, and only because the invoice went first."""
+    factory, sales, rid, _ = await _setup(db, stock=500)
+    supervisor = await _user(db, "factory_supervisor", "Emeka")
+    out = await _dispatch(db, factory, sales, rid, supervisor, qty=100)
+    assert out["moves_stock"] is True
+    assert await _level(db, factory, raw=rid) == Decimal("400.000000")

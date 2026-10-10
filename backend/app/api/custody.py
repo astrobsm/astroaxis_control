@@ -55,6 +55,8 @@ class DispatchIn(BaseModel):
     vehicle_details: Optional[str] = None
     waybill_number: Optional[str] = None
     notes: Optional[str] = None
+    # Required for SALES_TO_VEHICLE: a van load belongs to a delivery run.
+    manifest_id: Optional[UUID] = None
 
 
 class ReceiveIn(BaseModel):
@@ -112,7 +114,7 @@ async def dispatch(
         carrier_phone=payload.carrier_phone,
         vehicle_details=payload.vehicle_details,
         waybill_number=payload.waybill_number,
-        notes=payload.notes)
+        notes=payload.notes, manifest_id=payload.manifest_id)
     await session.commit()
     return result
 

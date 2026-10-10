@@ -99,6 +99,8 @@ function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
   const [vehicle, setVehicle] = useState('');
   const [waybill, setWaybill] = useState('');
   const [lines, setLines] = useState([]);
+  const [manifestId, setManifestId] = useState('');
+  const [manifests, setManifests] = useState([]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
@@ -110,6 +112,23 @@ function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
   // relevant depends entirely on the route: nobody ships paraffin to a
   // customer or cartons of gel to the production floor.
   const wantsRawMaterials = ['GOODS_IN', 'RAW_TO_PRODUCTION'].includes(kind);
+
+  // A van load belongs to a delivery run. Without the link the same cartons
+  // are tracked in two places that can disagree, and neither knows about the
+  // other.
+  const needsManifest = kind === 'SALES_TO_VEHICLE';
+
+  useEffect(() => {
+    if (!needsManifest) { setManifests([]); return; }
+    let cancelled = false;
+    (async () => {
+      const data = await req('/api/logistics/manifests?status=preparing')
+        .catch(() => []);
+      const list = Array.isArray(data) ? data : (data.items || data.manifests || []);
+      if (!cancelled) setManifests(list);
+    })();
+    return () => { cancelled = true; };
+  }, [needsManifest]);
 
   useEffect(() => {
     const term = query.trim();
@@ -157,11 +176,16 @@ function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
     if (reason.trim().length < 3) {
       notify?.('Say why these goods are moving', 'error'); return;
     }
+    if (needsManifest && !manifestId) {
+      notify?.('Pick the delivery run these goods are being loaded for', 'error');
+      return;
+    }
     if (lines.length === 0) {
       notify?.('Add at least one item', 'error'); return;
     }
     const payload = { kind, from_warehouse_id: fromId, to_warehouse_id: toId,
                       reason: reason.trim(), lines: [],
+                      manifest_id: manifestId || null,
                       carrier_name: carrier || null,
                       carrier_phone: carrierPhone || null,
                       vehicle_details: vehicle || null,
@@ -210,11 +234,45 @@ function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
         Release goods
       </div>
 
-      <Banner tone="warning" title="These goods leave the store immediately">
-        They arrive nowhere until somebody at the receiving end counts them
-        in. Until then they are in transit and belong to neither store, which
-        is what makes a consignment that never arrives impossible to miss.
-      </Banner>
+      {needsManifest ? (
+        <Banner tone="info" title="This records the hand-over, not a stock movement">
+          Stock for a delivery left the sales warehouse when the invoice was
+          raised. Loading the van does not deduct it again &mdash; what is
+          recorded here is who handed the goods over and which driver took
+          them, which the manifest never captured.
+        </Banner>
+      ) : (
+        <Banner tone="warning" title="These goods leave the store immediately">
+          They arrive nowhere until somebody at the receiving end counts them
+          in. Until then they are in transit and belong to neither store, which
+          is what makes a consignment that never arrives impossible to miss.
+        </Banner>
+      )}
+
+      {needsManifest && (
+        <div style={{ marginTop: space(1.5) }}>
+          <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>
+            Delivery run <span style={{ color: color.danger }}>(required)</span>
+          </div>
+          <select style={inputStyle} value={manifestId}
+                  onChange={(e) => setManifestId(e.target.value)}>
+            <option value="">Select the run being loaded…</option>
+            {manifests.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.manifest_number}
+                {m.delivery_date ? ` · ${String(m.delivery_date).slice(0, 10)}` : ''}
+                {m.driver_name ? ` · ${m.driver_name}` : ''}
+              </option>
+            ))}
+          </select>
+          {manifests.length === 0 && (
+            <div style={{ fontSize: 12.5, color: color.textMuted, marginTop: 4 }}>
+              No runs are being prepared. Create the manifest under Logistics
+              first, then load it here.
+            </div>
+          )}
+        </div>
+      )}
 
       <div style={{
         display: 'grid', gap: space(1.5), marginTop: space(1.5),
