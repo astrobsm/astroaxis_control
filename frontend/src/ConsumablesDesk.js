@@ -252,6 +252,159 @@ function AddConsumable({ onDone, onCancel, notify }) {
 
 // ---------------------------------------------------------------------------
 
+// Raising a purchase request for what has run low.
+//
+// WHY ALREADY-ON-ORDER IS SUBTRACTED BEFORE ANYTHING IS SHOWN
+// -----------------------------------------------------------
+// Suggesting 420 pairs when 420 are already approved and coming is how a
+// store ends up with 840. The quantity offered is what is still needed
+// AFTER open requests, and an item fully covered is shown as such rather
+// than silently dropped -- somebody looking for it should see why it is not
+// in the list.
+//
+// A REQUEST IS NOT STOCK
+// ----------------------
+// Nothing on this screen changes a balance. Approving it does not either.
+// Only a receipt does, and that happens in procurement.
+function RaiseRequest({ onDone, onCancel, notify }) {
+  const [rows, setRows] = useState(null);
+  const [qty, setQty] = useState({});
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const data = await req('/api/replenishment/suggestions');
+        setRows(data);
+        const seed = {};
+        data.forEach((r) => {
+          seed[r.raw_material_id] = r.still_to_order > 0
+            ? String(r.still_to_order) : '';
+        });
+        setQty(seed);
+      } catch (e) { setErr(e.message); }
+    })();
+  }, []);
+
+  const send = async () => {
+    const wanted = (rows || []).filter(
+      (r) => Number(qty[r.raw_material_id] || 0) > 0);
+    if (wanted.length === 0) {
+      notify?.('Enter a quantity for at least one item', 'error');
+      return;
+    }
+    const warehouseId = wanted[0].warehouse_id;
+    if (!warehouseId) {
+      notify?.('These items have no store on their stock record', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await req('/api/replenishment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          warehouse_id: warehouseId,
+          lines: wanted.map((w) => ({
+            raw_material_id: w.raw_material_id,
+            quantity: Number(qty[w.raw_material_id]),
+          })),
+        }),
+      });
+      notify?.(r.detail, 'success');
+      onDone?.();
+    } catch (e) { notify?.(e.message, 'error'); }
+    finally { setBusy(false); }
+  };
+
+  if (err) return <ErrorBox msg={err} />;
+  if (!rows) return <SkeletonCards n={2} />;
+
+  if (rows.length === 0) {
+    return (
+      <Card>
+        <Banner tone="success" title="Nothing needs ordering">
+          Every tracked consumable is at or above its target level.
+        </Banner>
+        <div style={{ marginTop: space(2) }}>
+          <Btn variant="secondary" onClick={onCancel}>Back</Btn>
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <div style={{ fontWeight: 650, fontSize: 15, marginBottom: space(1) }}>
+        Raise a replenishment request
+      </div>
+      <Banner tone="info" title="This orders nothing and changes no stock">
+        It raises a purchase request for approval. An approved request is a
+        promise to buy, an order is a promise to deliver, and only a receipt
+        is stock &mdash; so nothing below is added to any balance.
+      </Banner>
+
+      <div style={{ overflowX: 'auto', marginTop: space(1.5) }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead>
+            <tr style={{ background: color.bg }}>
+              <th style={th()}>Item</th>
+              <th style={th()}>Unit</th>
+              <th style={th('right')}>Available</th>
+              <th style={th('right')}>Target</th>
+              <th style={th('right')}>On order</th>
+              <th style={th('right')}>Still needed</th>
+              <th style={th('right')}>Request</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.raw_material_id}>
+                <td style={td()}>
+                  {r.name}
+                  {r.covered && (
+                    <span style={{ color: color.success, fontSize: 12 }}>
+                      {' '}· already covered
+                    </span>
+                  )}
+                </td>
+                <td style={{ ...td(), color: color.textSecondary }}>{r.unit || '—'}</td>
+                <td style={td('right')}>{num(r.available)}</td>
+                <td style={{ ...td('right'), color: color.textMuted }}>{num(r.target_level)}</td>
+                <td style={{ ...td('right'), color: r.on_order > 0 ? color.info : color.textMuted }}>
+                  {r.on_order > 0 ? num(r.on_order) : '—'}
+                </td>
+                <td style={{ ...td('right'), fontWeight: 650 }}>
+                  {num(r.still_to_order)}
+                  {r.still_to_order_purchase_units ? (
+                    <span style={{ color: color.textSecondary, fontWeight: 400 }}>
+                      {' '}({num(r.still_to_order_purchase_units, 1)} {r.purchase_unit})
+                    </span>
+                  ) : null}
+                </td>
+                <td style={{ ...td('right'), width: 130 }}>
+                  <input style={inputStyle} inputMode="decimal"
+                         value={qty[r.raw_material_id] ?? ''}
+                         onChange={(e) => setQty({
+                           ...qty, [r.raw_material_id]: e.target.value })} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div style={{ marginTop: space(2), display: 'flex', gap: space(1) }}>
+        <Btn onClick={send} disabled={busy}>Raise request</Btn>
+        <Btn variant="secondary" onClick={onCancel} disabled={busy}>Cancel</Btn>
+      </div>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
 export default function ConsumablesDesk({ notify }) {
   const [rows, setRows] = useState(null);
   const [sum, setSum] = useState(null);
@@ -259,6 +412,7 @@ export default function ConsumablesDesk({ notify }) {
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState(null);
   const [adding, setAdding] = useState(false);
+  const [raising, setRaising] = useState(false);
 
   const load = useCallback(async () => {
     setErr('');
@@ -281,6 +435,14 @@ export default function ConsumablesDesk({ notify }) {
       <Thresholds item={editing} notify={notify}
                   onCancel={() => setEditing(null)}
                   onDone={() => { setEditing(null); load(); }} />
+    );
+  }
+
+  if (raising) {
+    return (
+      <RaiseRequest notify={notify}
+                    onCancel={() => setRaising(false)}
+                    onDone={() => { setRaising(false); load(); }} />
     );
   }
 
@@ -345,7 +507,12 @@ export default function ConsumablesDesk({ notify }) {
                  onClick={() => setFilter(k)}>{label}</Btn>
           ))}
         </div>
-        <Btn onClick={() => setAdding(true)}>+ Track a material</Btn>
+        <div style={{ display: 'flex', gap: space(1), flexWrap: 'wrap' }}>
+          <Btn variant="secondary" onClick={() => setRaising(true)}>
+            Raise replenishment request
+          </Btn>
+          <Btn onClick={() => setAdding(true)}>+ Track a material</Btn>
+        </div>
       </div>
 
       <Card pad={0}>

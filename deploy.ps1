@@ -332,6 +332,9 @@ $backendFiles = @(
     'backend/alembic/versions/h2023456789g_consumption_records.py',
     'backend/app/services/consumption.py',
     'backend/app/api/consumption.py',
+    'backend/alembic/versions/i2023456789h_replenishment.py',
+    'backend/app/services/replenishment.py',
+    'backend/app/api/replenishment.py',
 
     'backend/requirements.txt'
 )
