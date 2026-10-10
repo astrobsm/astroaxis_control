@@ -29,6 +29,7 @@ import ProductionOrders from './ProductionOrders';
 import CustodyDesk from './CustodyDesk';
 import ConsumablesDesk from './ConsumablesDesk';
 import EndOfDayDesk from './EndOfDayDesk';
+import ConsumptionAnalytics from './ConsumptionAnalytics';
 import ProductionOrderPanel from './ProductionOrderPanel';
 import { HideStaffControl, HiddenBadge, HiddenStaffPanel, UserStaffLinks } from './StaffVisibility';
 import StaffEngagement from './StaffEngagement';
@@ -3402,6 +3403,7 @@ ${short}
        ['custodyDesk','Goods Movement & Receipt','truck'],
        ['consumables','Factory Consumables','asset'],
        ['endOfDay','End-of-Day Record','cal'],
+       ['consumptionAnalytics','Consumption Reports','chart'],
        ['productionOrders','Production Orders','asset'],
        ['productionRuns','Production Runs','asset'],
        ['commandCentre','Command Centre','chart'],
@@ -6439,6 +6441,19 @@ ${short}
 
  {/* =================== PRODUCTION CONSUMABLES =================== */}
  {/* End-of-day consumables: used, checked, posted. */}
+ {/* Consumption reports: what was used, what it cost. */}
+ {activeModule === 'consumptionAnalytics' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Consumption Reports</h2>
+ </div>
+ </div>
+ <ConsumptionAnalytics notify={notify} />
+ </div>
+ )}
+
  {activeModule === 'endOfDay' && (
  <div className="module-content">
  <div className="module-header">
