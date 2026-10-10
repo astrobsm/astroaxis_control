@@ -163,7 +163,14 @@ async def db():
         _run(c, OWNED)
         _run(c, SHARED)
         c.commit()
+        # approve() now opens an order first, and opening one issues a
+        # batch, so the batch tables have to exist here as well.
+        for t in ("batch_status_events", "product_batches"):
+            c.execute(text(f"DROP TABLE IF EXISTS {t} CASCADE"))
+        c.commit()
+        _apply(c, "b7890123456a_product_batches.py")
         _apply(c, "z1023456789y_production_actuals.py")
+        _apply(c, "a2023456789z_production_output.py")
         c.commit()
     seng.dispose()
     eng = create_async_engine(TEST_DB, future=True)

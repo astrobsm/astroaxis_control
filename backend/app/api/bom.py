@@ -40,6 +40,28 @@ class RecordActualsRequest(BaseModel):
     quantity_produced: Optional[float] = None
     note: Optional[str] = None
 
+class CreateOrderRequest(BaseModel):
+    product_id: str
+    quantity: float
+    warehouse_id: str
+    notes: Optional[str] = None
+    expiry_date: Optional[str] = None
+
+
+class ApproveOrderRequest(BaseModel):
+    # Required only when stock is short.
+    reason: Optional[str] = None
+
+
+class RecordOutputRequest(BaseModel):
+    quantity_good: float
+    quantity_damaged: float = 0
+    damage_reason: Optional[str] = None
+    warehouse_id: Optional[str] = None
+    expiry_date: Optional[str] = None
+    notes: Optional[str] = None
+
+
 # Pydantic schemas
 class BOMLineCreate(BaseModel):
     raw_material_id: str
@@ -299,6 +321,123 @@ async def approve_production_and_deduct_stock(
         actor=user, reason=request.reason, notes=request.notes)
     await session.commit()
     return result
+
+
+@router.post('/production-orders')
+async def create_production_order(
+    request: CreateOrderRequest,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """Open a production order. Issues a batch number; moves no stock.
+
+    Separate from approval on purpose: the requirement sheet can be printed,
+    carried to the store and argued about before a drum is opened.
+    """
+    from datetime import date as _date
+    expiry = _date.fromisoformat(request.expiry_date) if request.expiry_date else None
+    result = await production_runs.create_order(
+        session, product_id=UUID(request.product_id),
+        quantity=request.quantity, warehouse_id=UUID(request.warehouse_id),
+        actor=user, notes=request.notes, expiry_date=expiry)
+    await session.commit()
+    return result
+
+
+@router.get('/production-orders')
+async def list_production_orders(
+    status: Optional[str] = None,
+    limit: int = 100,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """Every order, newest first, with efficiency and loss worked out on read."""
+    return await production_runs.list_orders(
+        session, status=status, limit=limit)
+
+
+@router.post('/production-orders/{order_id}/approve')
+async def approve_production_order(
+    order_id: str,
+    request: ApproveOrderRequest,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """Issue the materials. A shortage needs a reason, not a refusal."""
+    result = await production_runs.approve_order(
+        session, order_id=UUID(order_id), actor=user, reason=request.reason)
+    await session.commit()
+    return result
+
+
+@router.post('/production-orders/{order_id}/output')
+async def record_production_output(
+    order_id: str,
+    request: RecordOutputRequest,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """Record what came out. Good units enter stock against the batch;
+    damaged output is written off and never becomes sellable inventory."""
+    from datetime import date as _date
+    expiry = _date.fromisoformat(request.expiry_date) if request.expiry_date else None
+    result = await production_runs.record_output(
+        session, order_id=UUID(order_id),
+        quantity_good=request.quantity_good,
+        quantity_damaged=request.quantity_damaged,
+        damage_reason=request.damage_reason,
+        warehouse_id=UUID(request.warehouse_id) if request.warehouse_id else None,
+        expiry_date=expiry, actor=user, notes=request.notes)
+    await session.commit()
+    return result
+
+
+@router.get('/production-orders/{order_id}/requirements')
+async def production_order_requirements(
+    order_id: str,
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """The saved order's requirements, from the snapshot taken at creation."""
+    return await production_runs.requirements_sheet(
+        session, order_id=UUID(order_id))
+
+
+@router.get('/production-orders/{order_id}/requirements/download')
+async def download_production_order_requirements(
+    order_id: str,
+    format: str = 'pdf',
+    session: AsyncSession = Depends(get_session),
+    user=Depends(require_authenticated_user),
+):
+    """The saved order's sheet as a file.
+
+    Built from the order's own snapshot, so a sheet printed last week still
+    says what it said even though the recipe has been corrected since --
+    which the Hera BOM just was.
+    """
+    fmt = (format or 'pdf').lower().strip()
+    if fmt not in ('pdf', 'csv'):
+        raise HTTPException(status_code=400,
+                            detail="format must be pdf or csv.")
+
+    data = await production_runs.requirements_sheet(
+        session, order_id=UUID(order_id))
+    name = bom_requirements.filename(data, fmt)
+    if data.get('order_number'):
+        name = f"{data['order_number']}-requirements.{fmt}"
+
+    if fmt == 'csv':
+        import codecs
+        body = codecs.BOM_UTF8 + bom_requirements.to_csv(data).encode('utf-8')
+        media = 'text/csv; charset=utf-8'
+    else:
+        body = bom_requirements.to_pdf(data)
+        media = 'application/pdf'
+
+    return Response(
+        content=body, media_type=media,
+        headers={'Content-Disposition': f'attachment; filename="{name}"'})
 
 
 @router.get('/production-runs/outstanding')

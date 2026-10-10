@@ -25,6 +25,7 @@ import Quotations from './Quotations';
 import DeliveryDesk from './DeliveryDesk';
 import ConversationInbox from './ConversationInbox';
 import ProductionRuns from './ProductionRuns';
+import ProductionOrders from './ProductionOrders';
 import { HideStaffControl, HiddenBadge, HiddenStaffPanel, UserStaffLinks } from './StaffVisibility';
 import StaffEngagement from './StaffEngagement';
 // Lazy: the meeting module pulls in the conference UI, and most users
@@ -3392,6 +3393,7 @@ ${short}
        ['opportunities','Who to Contact','trendup'],
        ['quotations','Quotations','doc'],
        ['deliveryDesk','Delivery Desk','truck'],
+       ['productionOrders','Production Orders','asset'],
        ['productionRuns','Production Runs','asset'],
        ['commandCentre','Command Centre','chart'],
        ['distributors','Distributors & Territories','map'],
@@ -9410,6 +9412,19 @@ ${short}
  )}
 
  {/* Production Runs: materials still owed, and what was actually added. */}
+ {/* Production Orders: the full run, from paperwork to yield. */}
+ {activeModule === 'productionOrders' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Production Orders</h2>
+ </div>
+ </div>
+ <ProductionOrders notify={notify} />
+ </div>
+ )}
+
  {activeModule === 'productionRuns' && (
  <div className="module-content">
  <div className="module-header">
