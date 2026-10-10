@@ -202,7 +202,7 @@ async def create_order(
                      warehouse_id, output_warehouse_id, batch_id,
                      batch_number, expiry_date, total_material_cost, notes,
                      created_by, created_at)
-                VALUES (:i, :n, :p, :q, 'DRAFT', :w, :w, :bid, :bn, :exp,
+                VALUES (:i, :n, :p, :q, 'draft', :w, :w, :bid, :bn, :exp,
                         :cost, :notes, :by, NOW())"""),
         {"i": str(order_id), "n": number, "p": str(product_id),
          "q": float(quantity), "w": str(warehouse_id),
@@ -237,7 +237,7 @@ async def create_order(
         "product_name": product["name"],
         "quantity": float(quantity),
         "warehouse": warehouse["name"],
-        "status": "DRAFT",
+        "status": "draft",
         "expiry_date": str(expiry_date),
         "total_material_cost": float(total_cost),
         "detail": (number + " created with batch " + batch_number
@@ -342,7 +342,7 @@ async def approve_order(
     short_approval = bool(shortages)
     await session.execute(
         text("""UPDATE production_orders
-                   SET status = 'APPROVED', approved_by = :by,
+                   SET status = 'approved', approved_by = :by,
                        approved_by_name = :byn, approved_at = NOW(),
                        approved_with_shortage = :short, approval_reason = :r,
                        materials_deducted_at =
@@ -669,7 +669,7 @@ async def record_actuals(
                        quantity_produced = COALESCE(:qp, quantity_produced),
                        materials_deducted_at =
                            COALESCE(materials_deducted_at, NOW()),
-                       status = 'COMPLETED'
+                       status = 'completed'
                  WHERE id = :i"""),
         {"by": _actor_id(actor), "qp": quantity_produced, "i": str(order_id)})
 
@@ -860,7 +860,7 @@ async def record_output(
                    SET quantity_good = :g, quantity_damaged = :d,
                        quantity_produced = :g, damage_reason = :r,
                        output_recorded_at = NOW(), output_recorded_by = :by,
-                       output_warehouse_id = :w, status = 'COMPLETED',
+                       output_warehouse_id = :w, status = 'completed',
                        actual_end_date = COALESCE(actual_end_date, NOW()),
                        expiry_date = COALESCE(:exp, expiry_date),
                        notes = COALESCE(:notes, notes)

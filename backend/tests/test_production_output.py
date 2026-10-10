@@ -175,6 +175,7 @@ async def db():
         _apply(c, "b7890123456a_product_batches.py")
         _apply(c, "z1023456789y_production_actuals.py")
         _apply(c, "a2023456789z_production_output.py")
+        _apply(c, "b2023456789a_status_case.py")
         c.commit()
     seng.dispose()
     eng = create_async_engine(TEST_DB, future=True)
@@ -257,7 +258,7 @@ async def test_creating_an_order_moves_no_stock(db):
 
     r = await svc.create_order(db, product_id=pid, quantity=100,
                                warehouse_id=wid, actor=user)
-    assert r["status"] == "DRAFT"
+    assert r["status"] == "draft"
     after = (await db.execute(text(
         "SELECT current_stock FROM stock_levels WHERE raw_material_id = :r"),
         {"r": str(ids[0])})).scalar()
@@ -532,4 +533,75 @@ async def test_the_list_can_be_filtered_by_status(db):
     await svc.create_order(db, product_id=pid, quantity=10,
                            warehouse_id=wid, actor=user)
     drafts = await svc.list_orders(db, status="DRAFT")
-    assert drafts and all(x["status"] == "DRAFT" for x in drafts)
+    assert drafts and all(x["status"] == "draft" for x in drafts)
+
+
+# ---------------------------------------------------------------------------
+# Status case -- a regression this module caused once already
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_the_old_module_can_still_write_its_own_statuses(db):
+    """The production module writes lower case and compares on it literally.
+
+    An earlier migration upper-cased the column and added a CHECK that only
+    allowed upper case, which refused every new order the older module tried
+    to create. The new module does not get to rename the vocabulary of the
+    one it joined.
+    """
+    pid, wid, _ = await _setup(db)
+    for status in ("planned", "in_progress", "completed", "cancelled"):
+        await db.execute(text(
+            """INSERT INTO production_orders
+                   (id, order_number, product_id, quantity_planned, status)
+               VALUES (gen_random_uuid(), :n, :p, 10, :s)"""),
+            {"n": f"LEGACY-{status}-{uuid.uuid4().hex[:6]}", "p": str(pid),
+             "s": status})
+
+
+@pytest.mark.asyncio
+async def test_status_is_stored_lower_case_whatever_is_sent(db):
+    """A trigger normalises on write, so one spelling reaches the column."""
+    pid, wid, _ = await _setup(db)
+    number = f"CASE-{uuid.uuid4().hex[:6]}"
+    await db.execute(text(
+        """INSERT INTO production_orders
+               (id, order_number, product_id, quantity_planned, status)
+           VALUES (gen_random_uuid(), :n, :p, 10, 'IN_PROGRESS')"""),
+        {"n": number, "p": str(pid)})
+    stored = (await db.execute(text(
+        "SELECT status FROM production_orders WHERE order_number = :n"),
+        {"n": number})).scalar()
+    assert stored == "in_progress", "an upper-case status reached the column"
+
+
+@pytest.mark.asyncio
+async def test_a_nonsense_status_is_still_refused(db):
+    pid, wid, _ = await _setup(db)
+    with pytest.raises(Exception) as exc:
+        await db.execute(text(
+            """INSERT INTO production_orders
+                   (id, order_number, product_id, quantity_planned, status)
+               VALUES (gen_random_uuid(), :n, :p, 10, 'nonsense')"""),
+            {"n": f"BAD-{uuid.uuid4().hex[:6]}", "p": str(pid)})
+    assert "ck_production_status" in str(exc.value)
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_orders_the_new_flow_creates_are_lower_case_too(db):
+    pid, wid, _ = await _setup(db)
+    user = await _user(db)
+    r = await svc.create_order(db, product_id=pid, quantity=10,
+                               warehouse_id=wid, actor=user)
+    stored = (await db.execute(text(
+        "SELECT status FROM production_orders WHERE id = :i"),
+        {"i": r["production_order_id"]})).scalar()
+    assert stored == "draft"
+
+    await svc.approve_order(db, order_id=uuid.UUID(r["production_order_id"]),
+                            actor=user)
+    stored = (await db.execute(text(
+        "SELECT status FROM production_orders WHERE id = :i"),
+        {"i": r["production_order_id"]})).scalar()
+    assert stored == "approved"

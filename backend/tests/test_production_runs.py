@@ -171,6 +171,7 @@ async def db():
         _apply(c, "b7890123456a_product_batches.py")
         _apply(c, "z1023456789y_production_actuals.py")
         _apply(c, "a2023456789z_production_output.py")
+        _apply(c, "b2023456789a_status_case.py")
         c.commit()
     seng.dispose()
     eng = create_async_engine(TEST_DB, future=True)

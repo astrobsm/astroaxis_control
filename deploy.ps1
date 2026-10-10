@@ -315,6 +315,7 @@ $backendFiles = @(
     'backend/app/services/production_runs.py',
     'backend/app/api/bom.py',
     'backend/alembic/versions/a2023456789z_production_output.py',
+    'backend/alembic/versions/b2023456789a_status_case.py',
 
     'backend/requirements.txt'
 )

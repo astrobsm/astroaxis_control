@@ -67,17 +67,20 @@ def upgrade():
     ):
         op.execute(ddl)
 
-    # One legacy row says 'planned' in lower case while everything written
-    # from here on is upper. Two spellings of one state is how a status
-    # filter silently misses rows.
-    op.execute("UPDATE production_orders SET status = upper(status)")
-
+    # Lower case, because that is what this table has always held and what
+    # the production module compares against literally -- `order.status !=
+    # 'planned'` in half a dozen places. An earlier draft of this migration
+    # upper-cased the column and refused every new order the older module
+    # tried to create. See b2023456789a, which adds the normalising trigger.
     op.execute("ALTER TABLE production_orders DROP CONSTRAINT IF EXISTS "
                "ck_production_status")
+
+    op.execute("UPDATE production_orders SET status = lower(trim(status))")
     op.execute("""
         ALTER TABLE production_orders ADD CONSTRAINT ck_production_status
-            CHECK (status IN ('DRAFT','PLANNED','APPROVED','IN_PROGRESS',
-                              'COMPLETED','CANCELLED')) NOT VALID
+            CHECK (lower(status) IN ('draft','planned','approved',
+                                     'in_progress','completed','cancelled'))
+            NOT VALID
     """)
 
     # Writing off stock destroys value with no counterparty. An unexplained
