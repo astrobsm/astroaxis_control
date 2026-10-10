@@ -39,6 +39,10 @@ MOVEMENT_DIRECTION: dict[str, int] = {
     "IN": +1,
     "RETURN": +1,
     "TRANSFER_IN": +1,
+    # Goods arriving from a custody transfer, accepted by a named person who
+    # is not the one who released them. Separate from TRANSFER_IN because
+    # that pair posts atomically and never leaves anything in transit.
+    "TRANSIT_IN": +1,
     "PRODUCTION_IN": +1,
     "DAMAGE_TRANSFER_IN": +1,
     "ADJUST_IN": +1,
@@ -46,6 +50,7 @@ MOVEMENT_DIRECTION: dict[str, int] = {
     "OUT": -1,
     "DAMAGE": -1,
     "TRANSFER_OUT": -1,
+    "TRANSIT_OUT": -1,
     "PRODUCTION_OUT": -1,
     "DAMAGE_TRANSFER_OUT": -1,
     "ADJUST_OUT": -1,
@@ -58,7 +63,8 @@ OUTBOUND = {k for k, v in MOVEMENT_DIRECTION.items() if v < 0}
 # Deliberately narrower than OUTBOUND: DAMAGE and ADJUST_OUT stay available
 # because writing the goods off is how a recall is completed. Keep this in step
 # with the batch_dispatch_guard trigger in migration b7890123456a.
-BLOCKED_FOR_BAD_BATCH = {"OUT", "TRANSFER_OUT", "PRODUCTION_OUT"}
+BLOCKED_FOR_BAD_BATCH = {"OUT", "TRANSFER_OUT", "PRODUCTION_OUT",
+                         "TRANSIT_OUT"}
 
 
 def _as_decimal(value) -> Decimal:
