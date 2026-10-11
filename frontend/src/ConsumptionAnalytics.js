@@ -38,6 +38,29 @@ async function req(url) {
   return res.json();
 }
 
+async function download(url, fallbackName, notify) {
+  try {
+    notify?.('Building the file...', 'info');
+    const res = await authedFetch(url);
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.detail || `Server returned ${res.status}`);
+    }
+    const disp = res.headers.get('Content-Disposition') || '';
+    const m = disp.match(/filename="?([^"]+)"?/);
+    const blob = await res.blob();
+    const href = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = m ? m[1] : fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(href);
+    notify?.(`Downloaded ${a.download}`, 'success');
+  } catch (e) { notify?.(`Download failed: ${e.message}`, 'error'); }
+}
+
 const num = (v, dp = 0) =>
   v === null || v === undefined
     ? '—'
@@ -90,6 +113,16 @@ export default function ConsumptionAnalytics({ notify }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
 
+  // The exports use this same string, so a downloaded report always covers
+  // exactly the window the screen is showing.
+  const windowQuery = (() => {
+    const end = new Date();
+    const start = new Date();
+    start.setDate(start.getDate() - (Number(days) - 1));
+    return `start=${start.toISOString().slice(0, 10)}`
+         + `&end=${end.toISOString().slice(0, 10)}`;
+  })();
+
   const load = useCallback(async () => {
     setErr('');
     try {
@@ -122,11 +155,30 @@ export default function ConsumptionAnalytics({ notify }) {
 
   return (
     <div>
-      <div style={{ display: 'flex', gap: space(1), marginBottom: space(2), flexWrap: 'wrap' }}>
-        {RANGES.map(([k, label]) => (
-          <Btn key={k} size="sm" variant={days === k ? 'primary' : 'secondary'}
-               onClick={() => setDays(k)}>{label}</Btn>
-        ))}
+      <div style={{
+        display: 'flex', justifyContent: 'space-between', gap: space(1),
+        marginBottom: space(2), flexWrap: 'wrap',
+      }}>
+        <div style={{ display: 'flex', gap: space(1), flexWrap: 'wrap' }}>
+          {RANGES.map(([k, label]) => (
+            <Btn key={k} size="sm" variant={days === k ? 'primary' : 'secondary'}
+                 onClick={() => setDays(k)}>{label}</Btn>
+          ))}
+        </div>
+        <div style={{ display: 'flex', gap: space(1), flexWrap: 'wrap' }}>
+          <Btn size="sm" variant="secondary"
+               onClick={() => download(
+                 `/api/consumption-analytics/download?format=pdf&${windowQuery}`,
+                 'consumption-report.pdf', notify)}>
+            Download PDF
+          </Btn>
+          <Btn size="sm" variant="secondary"
+               onClick={() => download(
+                 `/api/consumption-analytics/download?format=csv&${windowQuery}`,
+                 'consumption-report.csv', notify)}>
+            CSV
+          </Btn>
+        </div>
       </div>
 
       {summary.thin && (

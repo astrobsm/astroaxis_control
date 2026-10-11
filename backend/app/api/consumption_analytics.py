@@ -13,13 +13,15 @@ from datetime import date as date_type
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.api.auth import require_authenticated_user
 from app.models import User
 from app.services import consumption_analytics as svc
+from app.services import consumption_reports as render
+from sqlalchemy import text
 
 router = APIRouter(prefix='/api/consumption-analytics',
                    tags=['Consumption analytics'])
@@ -111,3 +113,59 @@ async def variances(
     """
     return await svc.variances(session, warehouse_id=warehouse_id,
                                start=start, end=end)
+
+
+@router.get('/download')
+async def download(
+    format: str = Query('pdf', description="pdf | csv"),
+    warehouse_id: Optional[UUID] = Query(None),
+    start: Optional[date_type] = Query(None),
+    end: Optional[date_type] = Query(None),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(require_authenticated_user),
+):
+    """The whole report as a file.
+
+    Built from the same functions the screen calls, so an exported report
+    and the dashboard it came from cannot disagree -- which they would
+    within a month if each did its own sums.
+    """
+    fmt = (format or 'pdf').lower().strip()
+    if fmt not in ('pdf', 'csv'):
+        raise HTTPException(status_code=400,
+                            detail="format must be pdf or csv.")
+
+    warehouse_name = None
+    if warehouse_id:
+        warehouse_name = (await session.execute(
+            text("SELECT name FROM warehouses WHERE id = :w"),
+            {"w": str(warehouse_id)})).scalar()
+
+    data = {
+        "warehouse_name": warehouse_name,
+        "summary": await svc.summary(session, warehouse_id=warehouse_id,
+                                     start=start, end=end),
+        "items": await svc.by_item(session, warehouse_id=warehouse_id,
+                                   start=start, end=end, limit=200),
+        "daily": await svc.daily(session, warehouse_id=warehouse_id,
+                                 start=start, end=end),
+        "compare": await svc.compare(session, warehouse_id=warehouse_id,
+                                     start=start, end=end),
+        "variances": await svc.variances(session, warehouse_id=warehouse_id,
+                                         start=start, end=end),
+    }
+
+    name = render.filename(data, fmt)
+    if fmt == 'csv':
+        # Excel reads a UTF-8 CSV as the local codepage unless it finds a
+        # byte order mark first.
+        import codecs
+        body = codecs.BOM_UTF8 + render.to_csv(data).encode('utf-8')
+        media = 'text/csv; charset=utf-8'
+    else:
+        body = render.to_pdf(data)
+        media = 'application/pdf'
+
+    return Response(
+        content=body, media_type=media,
+        headers={'Content-Disposition': f'attachment; filename="{name}"'})

@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.services import consumption_analytics as svc
+from app.services import consumption_reports as render
 
 TEST_DB = os.getenv("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
@@ -368,3 +369,120 @@ async def test_a_count_that_agrees_is_not_a_variance(db):
     wid, ids = await _setup(db)
     await _record(db, wid, ids, on=date.today(), gloves=100, counted=900)
     assert await svc.variances(db, warehouse_id=wid) == []
+
+
+# ---------------------------------------------------------------------------
+# Exports
+# ---------------------------------------------------------------------------
+
+async def _report(db, wid):
+    """Everything the download endpoint assembles."""
+    return {
+        "warehouse_name": "FACTORY",
+        "summary": await svc.summary(db, warehouse_id=wid),
+        "items": await svc.by_item(db, warehouse_id=wid),
+        "daily": await svc.daily(db, warehouse_id=wid),
+        "compare": await svc.compare(db, warehouse_id=wid),
+        "variances": await svc.variances(db, warehouse_id=wid),
+    }
+
+
+def _laid_out(data):
+    """Render uncompressed so the assertions read the actual text.
+
+    A size check passes on a blank page, which is exactly the failure worth
+    catching: somebody files a report with no figures on it.
+    """
+    import reportlab.rl_config as rl
+    was = rl.pageCompression
+    rl.pageCompression = 0
+    try:
+        pdf = render.to_pdf(data)
+    finally:
+        rl.pageCompression = was
+    return pdf, pdf.decode("latin-1", "replace")
+
+
+@pytest.mark.asyncio
+async def test_the_csv_keeps_units_apart(db):
+    """The printed total is the most likely place for a misleading figure to
+    end up, because it outlives the screen."""
+    wid, ids = await _setup(db)
+    await _record(db, wid, ids, on=date.today(), gloves=500, disinf=20)
+
+    out = render.to_csv(await _report(db, wid))
+    assert "USED, BY UNIT" in out
+    assert "do not add across units" in out
+    rows = [r for r in out.splitlines() if r.startswith(("pairs,", "litres,"))]
+    assert len(rows) == 2, "units were combined into one row"
+
+
+@pytest.mark.asyncio
+async def test_the_csv_carries_the_cost_and_the_items(db):
+    wid, ids = await _setup(db)
+    await _record(db, wid, ids, on=date.today(), gloves=500, disinf=20)
+    out = render.to_csv(await _report(db, wid))
+    assert "78000" in out.replace(".0", "")
+    assert "LATEX GLOVES" in out
+    assert "SURFACE DISINFECTANT" in out
+
+
+@pytest.mark.asyncio
+async def test_the_pdf_has_the_figures_on_it(db):
+    """Not just that it is a PDF of plausible size."""
+    wid, ids = await _setup(db)
+    await _record(db, wid, ids, on=date.today(), gloves=500, disinf=20)
+
+    pdf, laid_out = _laid_out(await _report(db, wid))
+    assert pdf.startswith(b"%PDF")
+    assert "Factory Consumption Report" in laid_out
+    assert "LATEX GLOVES" in laid_out
+    assert "pairs" in laid_out and "litres" in laid_out
+    assert "78,000.00" in laid_out
+    assert "Prepared by" in laid_out, "nowhere to sign it"
+
+
+@pytest.mark.asyncio
+async def test_a_thin_report_says_so_on_its_face(db):
+    """The screen's caveat does not travel with a printout."""
+    wid, ids = await _setup(db)
+    await _record(db, wid, ids, on=date.today(), gloves=100)
+
+    data = await _report(db, wid)
+    _, laid_out = _laid_out(data)
+    assert "Limited data" in laid_out
+    assert "NOTE" in render.to_csv(data)
+
+
+@pytest.mark.asyncio
+async def test_an_empty_window_still_renders(db):
+    """A report with nothing in it is a valid answer, not a crash."""
+    wid, ids = await _setup(db)
+    data = await _report(db, wid)
+    pdf, laid_out = _laid_out(data)
+    assert pdf.startswith(b"%PDF")
+    assert "Nothing posted in this window" in laid_out
+
+
+@pytest.mark.asyncio
+async def test_variances_reach_both_formats(db):
+    wid, ids = await _setup(db)
+    await _record(db, wid, ids, on=date.today(), gloves=100, counted=894)
+
+    data = await _report(db, wid)
+    out = render.to_csv(data)
+    assert "COUNTED DIFFERENTLY" in out
+    assert "not a finding" in out
+
+    _, laid_out = _laid_out(data)
+    assert "worth a question" in laid_out
+
+
+@pytest.mark.asyncio
+async def test_the_filename_says_what_period_it_covers(db):
+    wid, ids = await _setup(db)
+    data = await _report(db, wid)
+    name = render.filename(data, "csv")
+    assert name.startswith("consumption-")
+    assert name.endswith(".csv")
+    assert data["summary"]["from"] in name
