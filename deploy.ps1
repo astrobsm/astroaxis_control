@@ -322,6 +322,16 @@ $backendFiles = @(
     'backend/app/services/custody.py',
     'backend/app/api/custody.py',
     'backend/alembic/versions/d2023456789c_approval_identity.py',
+
+    # Security hardening: identity from the token, a role check that failed
+    # open, and two routes that claimed 'admin only' while enforcing nothing.
+    # These were uploaded by hand at the time; without them here a later
+    # deploy would quietly ship the repo's older copies back over the fixes.
+    'backend/app/api/procurement.py',
+    'backend/app/api/warehouse_transfers.py',
+    'backend/app/api/damaged_transfers.py',
+    'backend/app/api/receive_transfers.py',
+    'backend/app/api/returns.py',
     'backend/alembic/versions/e2023456789d_movement_accountability.py',
     'backend/alembic/versions/f2023456789e_custody_manifest.py',
 
