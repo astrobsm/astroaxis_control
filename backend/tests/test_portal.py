@@ -96,6 +96,13 @@ CREATE TABLE customers (
     address TEXT, credit_limit NUMERIC(12,2) DEFAULT 0,
     is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_into_id UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_reason TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_of JSONB;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_by UUID;
 CREATE TABLE products (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     sku VARCHAR(64) UNIQUE NOT NULL, name VARCHAR(255) NOT NULL,
@@ -162,16 +169,44 @@ CREATE TABLE invoices (
     amount_paid NUMERIC(18,2) DEFAULT 0,
     status VARCHAR(32) DEFAULT 'open',
     issue_date DATE DEFAULT CURRENT_DATE,
-    due_date DATE,
+    -- TIMESTAMPTZ to match the ORM. As DATE it drifted the shared table
+    -- and broke whichever module ran next with an unpreparable INSERT.
+    due_date TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+-- This file names two of these columns differently from the ORM
+-- (issue_date/amount_paid against invoice_date/paid_amount), which is its
+-- own business -- but the shared debt query reads the ORM names, and the
+-- credit position it computes for the confirming staff member came back
+-- as "unavailable" with the reason swallowed. Added, not renamed: the
+-- file's own inserts keep working.
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS invoice_date TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS notes TEXT;
 CREATE TABLE payments (
+    -- These files share one database and several of them drop and
+    -- recreate this table. Leaving the column out makes the payment
+    -- tests fail depending on which file ran last.
+    recorded_by_id UUID,
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     invoice_id UUID REFERENCES invoices(id),
     amount NUMERIC(18,2) NOT NULL,
     paid_on DATE DEFAULT CURRENT_DATE,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+-- These test files share ONE database and several of them drop and
+-- recreate `payments`. Whichever ran last decided what the table
+-- looked like for every file after it, so the debt and reconciliation
+-- tests passed or failed according to collection order. This file's
+-- own CREATE above is deliberately minimal -- these statements put
+-- back everything the REAL schema has, additively, so the table it
+-- leaves behind is never short for the next file.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS reference VARCHAR(255);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_date TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS recorded_by_id UUID;
+
 """
 
 MIGRATIONS = [
@@ -707,7 +742,7 @@ async def test_the_credit_position_is_reported_for_the_staff_who_confirm(db):
     # The order is accepted; the company decides, not the portal.
     assert result["order_number"]
     credit = result["credit"]
-    assert credit["checked"] is True
+    assert credit["checked"] is True, credit.get("reason")
     assert credit["limit_set"] is True
     assert credit["over_limit"] is True
 

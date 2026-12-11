@@ -647,8 +647,15 @@ async def _credit_position(
     except Exception as exc:
         # The order stands. Only the advisory figure is missing, and the reason
         # is said out loud rather than reported as an unexplained blank.
+        # The type alone ("ProgrammingError") names the category and hides
+        # the cause, which cost an afternoon. The message says which column
+        # or table was missing; it is advisory output on an internal field,
+        # not something shown to a distributor.
+        detail = str(getattr(exc, "orig", exc)).strip().splitlines()
         return {"checked": False,
-                "reason": f"Credit position unavailable: {type(exc).__name__}"}
+                "reason": (f"Credit position unavailable: "
+                           f"{type(exc).__name__}: "
+                           f"{detail[0][:200] if detail else ''}")}
 
     limit = money(position.get("credit_limit") or 0)
     outstanding = money(position.get("total_outstanding") or 0)

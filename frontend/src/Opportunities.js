@@ -41,6 +41,8 @@ async function req(url, opts) {
 
 const TYPE_LABEL = {
   UNPAID_INVOICE: 'Payment due',
+  PREVIOUS_DEBT: 'Previous debt',
+  QUOTATION_PENDING: 'Quotation open',
   REORDER_DUE: 'Reorder due',
   DORMANT: 'Gone quiet',
   HIGH_VALUE_QUIET: 'Worth a call',
@@ -49,6 +51,8 @@ const TYPE_LABEL = {
 };
 const TYPE_TONE = {
   UNPAID_INVOICE: 'danger',
+  PREVIOUS_DEBT: 'danger',
+  QUOTATION_PENDING: 'info',
   REORDER_DUE: 'warning',
   DORMANT: 'warning',
   HIGH_VALUE_QUIET: 'info',
@@ -211,7 +215,8 @@ function Row({ item, onAction, onHistory }) {
             </div>
             <div style={{ fontSize: 10.5, color: color.textMuted,
               marginBottom: 7 }}>
-              {item.type === 'UNPAID_INVOICE' ? 'owed' : 'estimate'}
+              {item.type === 'UNPAID_INVOICE' || item.type === 'PREVIOUS_DEBT'
+                ? 'owed' : 'estimate'}
             </div>
           </>
         )}

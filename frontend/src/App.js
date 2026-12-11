@@ -11,6 +11,13 @@ const AppMain = React.lazy(() => import('./AppMain'));
 // Same reasoning, more so: the verify page is reached from a QR code by
 // somebody who has never used this system.
 const VerifyStaff = React.lazy(() => import('./VerifyStaff'));
+// The three recruitment links, all lazy for the same reason as the two
+// above: a candidate opening an advert from WhatsApp, or a new employee
+// reading the handbook before they resume, has no account here and must not
+// download the back office to fill in a form.
+const ApplyPage = React.lazy(() => import('./ApplyPage'));
+const CandidatePage = React.lazy(() => import('./CandidatePage'));
+const OnboardPage = React.lazy(() => import('./OnboardPage'));
 import Settings from './Settings';
 import NotificationSettings from './NotificationSettings';
 import WifiLogin from './WifiLogin';
@@ -259,6 +266,36 @@ function App() {
           <VerifyStaff token={decodeURIComponent(cardToken)} />
         </Suspense>
       );
+    }
+  }
+
+  // Recruitment -- /apply/<token>, /candidate/<token> and
+  // /onboarding/<token>. All three before the auth gate, and all three for
+  // the same reason: the token in the URL IS the credential, the people
+  // opening them have no account, and showing them a staff login would be
+  // showing them a door that does not open for them.
+  //
+  // /apply is forwarded by design -- it is an advert. /candidate and
+  // /onboarding are not: one belongs to one applicant and the other to one
+  // new employee, and each is shown exactly once when it is created.
+  if (typeof window !== 'undefined') {
+    const path = window.location.pathname;
+    const publicRecruit = [
+      ['/apply/', ApplyPage],
+      ['/candidate/', CandidatePage],
+      ['/onboarding/', OnboardPage],
+    ];
+    for (const [prefix, Page] of publicRecruit) {
+      if (path.startsWith(prefix)) {
+        const t = path.slice(prefix.length);
+        if (t) {
+          return (
+            <Suspense fallback={<div style={{ padding: 32, fontFamily: 'sans-serif', color: '#475569' }}>Loading...</div>}>
+              <Page token={decodeURIComponent(t)} />
+            </Suspense>
+          );
+        }
+      }
     }
   }
 

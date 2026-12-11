@@ -56,6 +56,10 @@ CREATE TABLE invoices (
     status VARCHAR(32) DEFAULT 'pending'
 );
 CREATE TABLE payments (
+    -- These files share one database and several of them drop and
+    -- recreate this table. Leaving the column out makes the payment
+    -- tests fail depending on which file ran last.
+    recorded_by_id UUID,
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     invoice_id UUID NOT NULL REFERENCES invoices(id),
     payment_method VARCHAR(50) NOT NULL,
@@ -63,6 +67,16 @@ CREATE TABLE payments (
     payment_date TIMESTAMPTZ DEFAULT NOW(),
     reference VARCHAR(255), notes TEXT
 );
+-- These test files share ONE database and several of them drop and
+-- recreate `payments`. Whichever ran last decided what the table
+-- looked like for every file after it, so the debt and reconciliation
+-- tests passed or failed according to collection order. This file's
+-- own CREATE above is deliberately minimal -- these statements put
+-- back everything the REAL schema has, additively, so the table it
+-- leaves behind is never short for the next file.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS recorded_by_id UUID;
+
 """
 
 

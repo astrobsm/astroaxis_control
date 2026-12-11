@@ -530,7 +530,7 @@ async def list_cards(session: AsyncSession, *, staff_id=None,
                s.employee_id, s.is_active
         FROM staff_id_cards c
         JOIN staff s ON s.id = c.staff_id
-        WHERE (:s IS NULL OR c.staff_id = :s)
+        WHERE (CAST(:s AS uuid) IS NULL OR c.staff_id = CAST(:s AS uuid))
         ORDER BY c.issued_at DESC
     """), {"s": str(staff_id) if staff_id else None})).mappings().all()
     out = []

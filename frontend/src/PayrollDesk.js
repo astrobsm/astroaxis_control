@@ -30,6 +30,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { authedFetch, isAdmin } from './utils/api';
 import { color, naira, radius, space } from './ui/theme';
 import { Banner, Btn, Card, Chip, ErrorBox, SkeletonCards } from './ui/kit';
+import PayrollRates from './PayrollRates';
 
 async function req(url, opts) {
   const res = await authedFetch(url, opts);
@@ -343,6 +344,13 @@ export default function PayrollDesk({ notify }) {
 
   return (
     <div>
+      {/* The rates payroll is calculated from. First, because a run is
+          refused outright until they are confirmed, and before this the
+          screen gave no hint of that -- creating a run simply failed. */}
+      <div style={{ marginBottom: space(2) }}>
+        <PayrollRates notify={notify} onConfirmed={() => load(applied)} />
+      </div>
+
       {/* period */}
       <Card style={{ marginBottom: space(2) }}>
         <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end',

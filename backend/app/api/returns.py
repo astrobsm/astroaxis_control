@@ -155,6 +155,17 @@ async def list_returns(
             'refund_amount': float(r.refund_amount) if r.refund_amount else 0,
             'processed_by': str(r.processed_by) if r.processed_by else None,
             'processed_by_name': proc_name,
+            # The honest audit field. `processed_by_name` above is a staff-name
+            # match and is empty on nearly every historic row.
+            'recorded_by': r.recorded_by_name or proc_name or None,
+            'recorded_by_user_id': (str(r.recorded_by_user_id)
+                                    if r.recorded_by_user_id else None),
+            'settlement_status': r.settlement_status,
+            'return_value': float(r.return_value) if r.return_value is not None else None,
+            'unit_price': float(r.unit_price) if r.unit_price is not None else None,
+            'sales_order_line_id': (str(r.sales_order_line_id)
+                                    if r.sales_order_line_id else None),
+            'settled_at': r.settled_at.isoformat() if r.settled_at else None,
             'notes': r.notes or '',
             'created_at': r.created_at.isoformat() if r.created_at else None,
         })
@@ -195,7 +206,18 @@ async def create_return(
 
     qty = Decimal(str(data.quantity))
 
-    # Find staff ID for processed_by (use first staff matching user name or None)
+    acting_user = None
+    if user_id:
+        acting_user = (await session.execute(
+            select(User).where(User.id == uuid.UUID(user_id)))).scalars().first()
+
+    # The staff lookup below matches a staff record whose first and last name
+    # concatenated equals the user's full_name. That is kept only because
+    # `processed_by` is an existing column other screens read; it is NOT the
+    # audit record. Any difference in spelling leaves it NULL and two staff
+    # sharing a name resolve to an arbitrary one, which is why every return on
+    # the live system shows nobody. `recorded_by_user_id` below is the real
+    # answer, taken from the authenticated user and never guessed.
     processed_by_id = None
     if user_id:
         # Try to find staff record matching user
@@ -221,12 +243,19 @@ async def create_return(
             quantity=qty,
             return_reason=data.return_reason.strip(),
             return_condition=data.return_condition,
-            refund_status='pending',
+            # Not 'pending': nobody has decided to refund anything. What a
+            # return is worth and where that value goes is settled against the
+            # customer's balance -- see services/returns_settlement.py.
+            refund_status='none',
             refund_amount=Decimal(str(data.refund_amount)) if data.refund_amount else None,
             processed_by=processed_by_id,
             notes=data.notes,
         )
         session.add(ret)
+        # Who actually took this return in. A user id, not a name.
+        ret.recorded_by_user_id = acting_user.id if acting_user else None
+        ret.recorded_by_name = (
+            (acting_user.full_name or acting_user.email) if acting_user else None)
 
         # Only goods in resalable condition go back on the shelf. The service
         # writes the balance and the RETURN movement together, so the two can
@@ -424,21 +453,35 @@ async def returns_summary(
     total_qty = await session.execute(select(func.sum(ReturnedStock.quantity)))
     total_quantity = float(total_qty.scalar() or 0)
 
-    # Pending refunds
-    pending = await session.execute(
-        select(func.count(ReturnedStock.id)).where(
-            ReturnedStock.refund_status == 'pending'
-        )
-    )
-    pending_count = pending.scalar() or 0
+    # Returns nobody has matched to a sale yet. This replaces the old
+    # "pending refunds" figure, which counted rows whose refund_status was
+    # still the string the insert put there -- an obligation to pay money out
+    # that nobody had agreed and that, for unpaid goods, does not exist.
+    needs_review = (await session.execute(text(
+        """SELECT COUNT(*) FROM returned_stock
+            WHERE settlement_status = 'needs_review'"""))).scalar() or 0
 
-    # Total refund amount (processed)
-    refund_total = await session.execute(
-        select(func.sum(ReturnedStock.refund_amount)).where(
-            ReturnedStock.refund_status == 'processed'
-        )
-    )
-    refund_amount = float(refund_total.scalar() or 0)
+    # Value credited back to customers: what returns actually did.
+    credited = float((await session.execute(text(
+        """SELECT COALESCE(SUM(amount), 0) FROM return_credits
+            WHERE reversed_at IS NULL AND sales_order_id IS NOT NULL"""
+    ))).scalar() or 0)
+
+    # Credit customers are holding, not yet spent or refunded.
+    on_account = float((await session.execute(text(
+        """SELECT COALESCE(SUM(amount), 0) FROM return_credits
+            WHERE reversed_at IS NULL AND sales_order_id IS NULL"""
+    ))).scalar() or 0)
+
+    # Cash actually approved to go back out, which needs a name and a reason.
+    refund_amount = float((await session.execute(text(
+        """SELECT COALESCE(SUM(rc.amount), 0)
+             FROM return_credits rc
+             JOIN returned_stock r ON r.id = rc.return_id
+            WHERE rc.reversed_at IS NULL AND rc.sales_order_id IS NULL
+              AND r.settlement_status IN ('refund_approved','refund_paid')"""
+    ))).scalar() or 0)
+    pending_count = needs_review
 
     # Today's returns
     today = date.today()
@@ -462,7 +505,12 @@ async def returns_summary(
     return {
         'total_returns': total_count,
         'total_quantity_returned': total_quantity,
+        # Kept under the old key so nothing breaks, but it now counts returns
+        # waiting to be matched to a sale, not refunds somebody owes.
         'pending_refunds': pending_count,
+        'needs_review': needs_review,
+        'credited_to_debt': credited,
+        'credit_on_account': on_account,
         'total_refund_amount': refund_amount,
         'today_returns': today_count,
         'condition_breakdown': conditions,

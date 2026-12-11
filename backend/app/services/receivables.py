@@ -312,11 +312,20 @@ async def ensure_invoice_for_order(
         text("""
             INSERT INTO invoice_lines
                 (id, invoice_id, product_id, quantity, unit_price, line_total,
-                 unit_cost, cost_total, cost_source)
+                 unit_cost, cost_total, cost_source,
+                 batch_id, batch_number, manufactured_on, expiry_date)
             SELECT gen_random_uuid(), :iid, sol.product_id, sol.quantity,
                    sol.unit_price, sol.line_total,
-                   sol.unit_cost, sol.cost_total, sol.cost_source
+                   sol.unit_cost, sol.cost_total, sol.cost_source,
+                   -- Batch details are COPIED onto the invoice, not joined at
+                   -- print time. An invoice is a document issued on a date; if
+                   -- the batch record is corrected later, a joined invoice
+                   -- would quietly start printing dates that do not match the
+                   -- paper the customer is holding. The id is kept too, so a
+                   -- recall can still find every invoice for a batch.
+                   sol.batch_id, b.batch_number, b.manufactured_on, b.expiry_date
               FROM sales_order_lines sol
+         LEFT JOIN product_batches b ON b.id = sol.batch_id
              WHERE sol.sales_order_id = :oid
         """),
         {"iid": str(invoice_id), "oid": str(order_id)},
@@ -348,17 +357,54 @@ async def revenue_between(
     )).scalar())
 
 
+async def _legacy_table_exists(session: AsyncSession) -> bool:
+    """Is the previous-debt table present?
+
+    `legacy_debts` is created lazily by its own API module rather than by a
+    migration, so it is absent on a fresh database and present on this one.
+    Every query that touches it is guarded.
+    """
+    return bool((await session.execute(
+        text("SELECT to_regclass('public.legacy_debts') IS NOT NULL"))).scalar())
+
+
+async def legacy_outstanding(session: AsyncSession) -> Decimal:
+    """Money owed from before the ERP, still uncollected."""
+    parts = await receivables_breakdown(session)
+    return parts["previous"]
+
+
+async def invoiced_outstanding(session: AsyncSession) -> Decimal:
+    """Owed on orders placed through the ERP, settled or not yet invoiced."""
+    parts = await receivables_breakdown(session)
+    return parts["orders"]
+
+
+async def receivables_breakdown(session: AsyncSession) -> dict:
+    """Total owed, and which book each part of it came from.
+
+    Delegates to `customer_debt`, which owns the definition of a debt in this
+    system: an ORDER minus what was paid against it minus what was credited
+    back, plus any previous debt. This used to run its own invoice-based
+    query, and that is the bug it exists to avoid -- invoices are created
+    lazily here, so an unpaid order with no invoice row yet was missing from
+    total receivables entirely while appearing on the customer's own
+    statement. The two documents disagreed by the value of every such order.
+
+    Kept as two figures rather than one, because they are chased differently
+    and only one of them began as an order in this system.
+    """
+    from app.services.customer_debt import total_outstanding_breakdown
+
+    # "invoiced" is carried in the result under its old name: callers and
+    # tests were built on it long before this became order-based.
+    return await total_outstanding_breakdown(session)
+
+
 async def outstanding_receivables(session: AsyncSession) -> Decimal:
-    """Invoiced but not yet collected -- computed per invoice, not per flag."""
-    return money((await session.execute(
-        text("""
-            SELECT COALESCE(SUM(GREATEST(i.total_amount - COALESCE((
-                       SELECT SUM(p.amount) FROM payments p
-                        WHERE p.invoice_id = i.id), 0), 0)), 0)
-              FROM invoices i
-             WHERE i.status <> 'cancelled'
-        """)
-    )).scalar())
+    """Everything customers owe: orders placed here PLUS previous debts."""
+    parts = await receivables_breakdown(session)
+    return parts["total"]
 
 
 async def reconciliation_report(session: AsyncSession) -> dict:

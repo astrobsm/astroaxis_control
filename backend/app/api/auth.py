@@ -938,6 +938,7 @@ ALL_MODULES = [
     # A module missing from here cannot be granted to anybody.
     # Main
     'dashboard',
+    'calendar',
     # Products & Materials
     'products',
     'rawMaterials',
@@ -1001,6 +1002,7 @@ ALL_MODULES = [
     'staff',
     'staffArchive',
     'idCards',
+    'recruitment',
     'hrCustomerCare',
     'attendance',
     'salaryPayroll',
@@ -1021,6 +1023,7 @@ ALL_MODULES = [
 MODULE_LABELS = {
     # Main
     'dashboard': 'Dashboard',
+    'calendar': 'Company Calendar',
     # Products & Materials
     'products': 'Products',
     'rawMaterials': 'Raw Materials',
@@ -1084,6 +1087,7 @@ MODULE_LABELS = {
     'staff': 'Staff',
     'staffArchive': 'Former Staff',
     'idCards': 'Staff ID Cards',
+    'recruitment': 'Recruitment & Onboarding',
     'hrCustomerCare': 'HR / Customer Care',
     'attendance': 'Attendance',
     'salaryPayroll': 'Salary & Payroll',

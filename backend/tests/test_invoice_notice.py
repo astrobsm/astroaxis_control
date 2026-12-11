@@ -404,3 +404,116 @@ def test_the_logo_keeps_its_own_proportions():
         pytest.skip("logo file is not on this machine")
     assert abs(logo.drawHeight - 0.6 * inch) < 0.01
     assert logo.drawWidth > 0
+
+
+# ---------------------------------------------------------------------------
+# The VAT line
+# ---------------------------------------------------------------------------
+# The change that put VAT on invoices landed one half in each of the two PDF
+# routes: one computed `vat` and never printed it, the other printed it and
+# never computed it. The second raised NameError on every invoice, in
+# production, and no test caught it because the tests exercised the helper
+# rather than the routes that call it.
+
+def _names_stored(func: ast.AST) -> set:
+    return {n.id for n in ast.walk(func)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
+def _names_loaded(func: ast.AST) -> set:
+    return {n.id for n in ast.walk(func)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+
+
+def test_every_pdf_invoice_computes_the_vat_it_prints():
+    """A route that prints `vat` without computing it is a NameError on a
+    customer's invoice, which is how this was found."""
+    tree = ast.parse(SALES.read_text(encoding="utf-8"))
+    functions = {node.name: node for node in ast.walk(tree)
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+    broken = []
+    for name in ("generate_invoice_pdf", "generate_invoice"):
+        fn = functions[name]
+        if "vat" not in _names_loaded(fn):
+            broken.append(f"{name} does not print a VAT line at all")
+        elif "vat" not in _names_stored(fn):
+            broken.append(f"{name} uses `vat` without computing it")
+        elif "_invoice_vat" not in _calls_in(fn):
+            broken.append(f"{name} does not call _invoice_vat")
+
+    assert broken == [], "\n  ".join(["invoice VAT is broken:"] + broken)
+
+
+def test_both_pdf_invoices_show_the_same_three_rows():
+    """A customer receiving one document from each route must not see a
+    different tax position on each."""
+    src = SALES.read_text(encoding="utf-8")
+    assert src.count("'Subtotal:'") >= 2, "only one route shows a subtotal"
+    assert src.count("VAT @ {vat['rate_shown']}") >= 2, \
+        "only one route shows the VAT rate"
+
+
+def test_no_function_in_sales_uses_an_undefined_local():
+    """The general form of the fault: a name read in a function body that
+    nothing in that body, or its enclosing function, ever assigns."""
+    tree = ast.parse(SALES.read_text(encoding="utf-8"))
+    watched = {"vat", "statement", "order"}
+
+    # A closure legitimately reads names the function around it assigned, so
+    # only outermost functions are checked -- and their stored names include
+    # everything assigned anywhere inside them, closures included.
+    inner = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for child in ast.walk(node):
+                if (isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and child is not node):
+                    inner.add(child)
+
+    offenders = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node in inner:
+            continue
+        stored = _names_stored(node) | {a.arg for a in node.args.args}
+        for name in watched & _names_loaded(node):
+            if name not in stored:
+                offenders.append(f"{node.name} reads `{name}` but never sets it")
+
+    assert offenders == [], "\n  ".join([""] + offenders)
+
+
+# ---------------------------------------------------------------------------
+# Part payment on an invoice
+# ---------------------------------------------------------------------------
+# An invoice for a part-paid order used to print the full amount due, asking
+# the customer again for money they had already handed over.
+
+def test_both_invoices_deduct_what_has_been_paid():
+    tree = ast.parse(SALES.read_text(encoding="utf-8"))
+    functions = {node.name: node for node in ast.walk(tree)
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+    missing = []
+    for name in ("generate_invoice_pdf", "generate_invoice"):
+        src = ast.unparse(functions[name])
+        if "balance_due" not in src:
+            missing.append(f"{name} never shows a balance due")
+        if "Paid to date" not in src:
+            missing.append(f"{name} never shows what has been paid")
+    assert missing == [], "\n  ".join(["part payment is invisible:"] + missing)
+
+
+def test_the_vat_helper_reports_what_is_outstanding():
+    """Both routes read it from one place, so they cannot disagree."""
+    tree = ast.parse(SALES.read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and n.name == "_invoice_vat")
+    src = ast.unparse(fn)
+    for key in ("paid", "balance_due", "part_paid"):
+        assert f"'{key}'" in src, f"_invoice_vat does not return {key}"
+    assert "FROM payments" in src, \
+        "_invoice_vat computes the balance without reading the payments"

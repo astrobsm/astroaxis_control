@@ -39,6 +39,76 @@ function resolveUrl(url) {
   return `${API_BASE_URL}${url}`;
 }
 
+// ---------------------------------------------------------------------------
+// Where the device is, for the audit trail
+// ---------------------------------------------------------------------------
+//
+// The position is read ONCE and cached, then refreshed in the background. A
+// request must never wait on the GPS: a cold fix can take ten seconds or never
+// arrive at all, and blocking a sale on it would make the audit trail the
+// slowest thing in the building.
+//
+// A refusal is remembered as a refusal and sent as one. A blank where somebody
+// said no looks identical to a blank where nobody asked, and only one of those
+// is worth following up.
+
+let geoFix = null;        // { lat, lng, accuracy, at }
+let geoStatus = null;     // 'ok' | 'denied' | 'unavailable' | 'timeout' | ...
+let geoAsked = false;
+
+const GEO_MAX_AGE_MS = 5 * 60 * 1000;
+
+function refreshPosition() {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    geoStatus = 'unsupported';
+    return;
+  }
+  // The browser refuses geolocation outside a secure context, and reports it
+  // as POSITION_UNAVAILABLE -- which reads like a hardware fault. Say what it
+  // actually is.
+  if (typeof window !== 'undefined' && !window.isSecureContext) {
+    geoStatus = 'insecure-origin';
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      geoFix = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        at: Date.now(),
+      };
+      geoStatus = 'ok';
+    },
+    (err) => {
+      geoFix = null;
+      geoStatus = err && err.code === 1 ? 'denied'
+        : err && err.code === 3 ? 'timeout' : 'unavailable';
+    },
+    { enableHighAccuracy: false, timeout: 10000, maximumAge: GEO_MAX_AGE_MS },
+  );
+}
+
+/** Ask once, on sign-in. Called by the app after a session starts. */
+export function startLocationTracking() {
+  if (geoAsked) return;
+  geoAsked = true;
+  refreshPosition();
+  setInterval(refreshPosition, GEO_MAX_AGE_MS);
+}
+
+export function locationStatus() {
+  return { status: geoStatus, fix: geoFix };
+}
+
+function applyGeoHeaders(headers) {
+  if (geoFix && Date.now() - geoFix.at < GEO_MAX_AGE_MS * 2) {
+    headers.set('X-Geo-Position',
+      `${geoFix.lat},${geoFix.lng},${Math.round(geoFix.accuracy || 0)}`);
+  }
+  if (geoStatus) headers.set('X-Geo-Status', geoStatus);
+}
+
 function buildHeaders(options) {
   // Preserve whatever the caller passed, in whichever shape they passed it.
   const headers = new Headers(options.headers || {});
@@ -53,6 +123,7 @@ function buildHeaders(options) {
   if (options.body && !isFormData && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  applyGeoHeaders(headers);
   return headers;
 }
 

@@ -1,0 +1,566 @@
+event_id,date,weekday,start_time,end_time,title,category,department,cadence,lead,participants,output_record,notes,status
+BSM27-0001,2027-01-04,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0002,2027-01-04,Mon,09:00,10:30,New year resumption and launch of FY2027 plan: targets cascaded to every department,Governance,All,annual,Managing Director,All staff,Department and individual targets,FY2027 runs 21 Dec 2026 to 20 Dec 2027.,scheduled
+BSM27-0003,2027-01-05,Tue,11:00,12:00,Planning meeting: Quarterly academic seminar on wound care (Q1),Planning,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Marketing lead, Logistics lead, nursing lead","Plan, budget, invitations/venue confirmed",Three weeks before the event.,scheduled
+BSM27-0004,2027-01-05,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0005,2027-01-06,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0006,2027-01-06,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0007,2027-01-07,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0008,2027-01-07,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0009,2027-01-08,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0010,2027-01-08,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0011,2027-01-11,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0012,2027-01-12,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,January held on 12 Jan after the New Year start.,scheduled
+BSM27-0013,2027-01-12,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0014,2027-01-12,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0015,2027-01-13,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0016,2027-01-13,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0017,2027-01-14,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0018,2027-01-14,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0019,2027-01-14,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0020,2027-01-15,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0021,2027-01-15,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0022,2027-01-18,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0023,2027-01-19,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0024,2027-01-19,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0025,2027-01-20,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0026,2027-01-20,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0027,2027-01-20,Wed,14:00,16:00,Monthly training: GMP and NAFDAC regulatory update,Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0028,2027-01-21,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0029,2027-01-21,Thu,10:00,14:00,Quarterly academic seminar on wound care (Q1),Academic,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Doctors, nurses, pharmacists, students, sales team",Attendance register; CPD certificates; feedback forms,Open to health workers; arrange CPD accreditation.,scheduled
+BSM27-0030,2027-01-21,Thu,10:00,10:30,Board pack circulated (Q1 Board meeting),Governance,Board,quarterly,Company Secretary,Directors,Board pack,,scheduled
+BSM27-0031,2027-01-21,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0032,2027-01-21,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0033,2027-01-22,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0034,2027-01-22,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0035,2027-01-25,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0036,2027-01-26,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0037,2027-01-27,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0038,2027-01-27,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0039,2027-01-28,Thu,10:00,13:00,Q1 Board of Directors meeting,Governance,Board,quarterly,Board Chair,"Directors, Managing Director, Company Secretary",Minutes and resolutions,Set after the 16 Jan presidential election.,scheduled
+BSM27-0040,2027-01-28,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0041,2027-01-28,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0042,2027-01-29,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0043,2027-01-29,Fri,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0044,2027-01-29,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0045,2027-01-29,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0046,2027-02-01,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0047,2027-02-02,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0048,2027-02-02,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0049,2027-02-02,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0050,2027-02-03,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0051,2027-02-03,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0052,2027-02-04,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0053,2027-02-04,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0054,2027-02-05,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0055,2027-02-05,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0056,2027-02-08,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0057,2027-02-09,Tue,09:00,15:00,Internal GMP audit: premises and equipment,Quality,QC,quarterly,QC Officer,Auditor from another department,Audit report and CAPA,Clear of the 6 Feb governorship election.,scheduled
+BSM27-0058,2027-02-09,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0059,2027-02-09,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0060,2027-02-10,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0061,2027-02-10,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0062,2027-02-11,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0063,2027-02-11,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0064,2027-02-11,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0065,2027-02-12,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0066,2027-02-12,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0067,2027-02-15,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0068,2027-02-16,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0069,2027-02-17,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0070,2027-02-17,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0071,2027-02-17,Wed,14:00,16:00,Monthly training: Premium customer service and complaint handling,Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0072,2027-02-18,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0073,2027-02-18,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0074,2027-02-18,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0075,2027-02-19,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0076,2027-02-19,Fri,11:00,12:00,Planning meeting: Quarterly community wound care outreach (Q1),Planning,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Marketing lead, Logistics lead, nursing lead","Plan, budget, invitations/venue confirmed",Three weeks before the event.,scheduled
+BSM27-0077,2027-02-19,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0078,2027-02-22,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0079,2027-02-23,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0080,2027-02-24,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0081,2027-02-24,Wed,09:00,13:00,Mock recall of one batch (trace within 24 hours),Quality,QC/Sales/Logistics,quarterly,QC Officer,"Sales lead, Logistics lead",Mock recall report,During Ramadan: no meals at the meeting.,scheduled
+BSM27-0082,2027-02-24,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0083,2027-02-25,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0084,2027-02-25,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0085,2027-02-26,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0086,2027-02-26,Fri,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0087,2027-02-26,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0088,2027-02-26,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0089,2027-03-01,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0090,2027-03-01,Mon,09:00,10:00,Customer satisfaction survey opens (closes 12 Mar),Customers,Marketing,quarterly,Marketing lead,Sales reps,Survey report and action plan,,scheduled
+BSM27-0091,2027-03-02,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0092,2027-03-02,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0093,2027-03-02,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0094,2027-03-03,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0095,2027-03-03,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0096,2027-03-04,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0097,2027-03-04,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0098,2027-03-05,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0099,2027-03-05,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0100,2027-03-08,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0101,2027-03-09,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0102,2027-03-09,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0103,2027-03-12,Fri,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,Moved from 2027-03-10 (holiday/closure).,scheduled
+BSM27-0104,2027-03-12,Fri,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,Moved from 2027-03-11 (holiday/closure).,scheduled
+BSM27-0105,2027-03-12,Fri,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,Moved from 2027-03-11 (holiday/closure).,scheduled
+BSM27-0106,2027-03-12,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0107,2027-03-12,Fri,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,Moved from 2027-03-10 (holiday/closure).,scheduled
+BSM27-0108,2027-03-12,Fri,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,Moved from 2027-03-11 (holiday/closure).,scheduled
+BSM27-0109,2027-03-12,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0110,2027-03-13,Sat,09:00,15:00,Quarterly community wound care outreach (Q1),Outreach,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Nurses, sales and marketing team, logistics",Patients screened and treated; referrals; photos and report,Saturday outreach; community and venue to be confirmed.,scheduled
+BSM27-0111,2027-03-15,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0112,2027-03-15,Mon,10:00,12:00,Supplier evaluation and approved-supplier list update,Quality,QC/Stores,quarterly,QC Officer,Store Keeper,Approved-supplier list,"Set after Eid-el-Fitr (10-11 Mar, estimated).",scheduled
+BSM27-0113,2027-03-16,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0114,2027-03-17,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0115,2027-03-17,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0116,2027-03-17,Wed,14:00,16:00,Monthly training: Good documentation practice and batch records,Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0117,2027-03-18,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0118,2027-03-18,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0119,2027-03-18,Thu,11:00,14:00,Annual General Meeting of shareholders (audited FY2026 accounts),Governance,Board,annual,Board Chair,"Shareholders, Directors, External auditor, Company Secretary",AGM minutes; audited accounts,Before Holy Week; confirm auditors can finish FY2026 audit in time.,scheduled
+BSM27-0120,2027-03-18,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0121,2027-03-19,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0122,2027-03-19,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0123,2027-03-22,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0124,2027-03-22,Mon,09:00,16:00,Q1 performance check-ins (22-24 Mar),People,All,quarterly,Department leads,All staff,Check-in forms,,scheduled
+BSM27-0125,2027-03-23,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0126,2027-03-24,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0127,2027-03-24,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0128,2027-03-25,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0129,2027-03-25,Thu,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,Moved from 2027-03-26 (holiday/closure).,scheduled
+BSM27-0130,2027-03-25,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0131,2027-03-25,Thu,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0132,2027-03-25,Thu,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,Moved from 2027-03-26 (holiday/closure).,scheduled
+BSM27-0133,2027-03-30,Tue,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,Moved from 2027-03-29 (holiday/closure).,scheduled
+BSM27-0134,2027-03-30,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0135,2027-03-31,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0136,2027-03-31,Wed,10:00,11:00,"Health and safety drill (fire, spillage, first aid)",Safety,All,quarterly,Production Supervisor,All staff,Drill report,After Easter Monday.,scheduled
+BSM27-0137,2027-03-31,Wed,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0138,2027-03-31,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0139,2027-04-01,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0140,2027-04-01,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0141,2027-04-02,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0142,2027-04-02,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0143,2027-04-05,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0144,2027-04-06,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0145,2027-04-06,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0146,2027-04-06,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0147,2027-04-07,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0148,2027-04-07,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0149,2027-04-08,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0150,2027-04-08,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0151,2027-04-08,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0152,2027-04-09,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0153,2027-04-09,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0154,2027-04-12,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0155,2027-04-13,Tue,09:00,16:00,Annual equipment calibration and validation (13-14 Apr),Quality,Production,annual,Production Supervisor,Accredited calibration provider,Calibration certificates,,scheduled
+BSM27-0156,2027-04-13,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0157,2027-04-13,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0158,2027-04-14,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0159,2027-04-14,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0160,2027-04-15,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0161,2027-04-15,Thu,10:00,10:30,Board pack circulated (Q2 Board meeting),Governance,Board,quarterly,Company Secretary,Directors,Board pack,,scheduled
+BSM27-0162,2027-04-15,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0163,2027-04-15,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0164,2027-04-16,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0165,2027-04-16,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0166,2027-04-19,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0167,2027-04-20,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0168,2027-04-21,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0169,2027-04-21,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0170,2027-04-21,Wed,14:00,16:00,"Monthly training: Inventory control, FEFO and inventory software",Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0171,2027-04-22,Thu,10:00,13:00,Q2 Board of Directors meeting,Governance,Board,quarterly,Board Chair,"Directors, Managing Director, Company Secretary",Minutes and resolutions,,scheduled
+BSM27-0172,2027-04-22,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0173,2027-04-22,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0174,2027-04-23,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0175,2027-04-23,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0176,2027-04-26,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0177,2027-04-27,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0178,2027-04-28,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0179,2027-04-28,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0180,2027-04-29,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0181,2027-04-29,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0182,2027-04-30,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0183,2027-04-30,Fri,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0184,2027-04-30,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0185,2027-04-30,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0186,2027-05-04,Tue,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,Moved from 2027-05-03 (holiday/closure).,scheduled
+BSM27-0187,2027-05-04,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0188,2027-05-04,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0189,2027-05-04,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0190,2027-05-05,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0191,2027-05-05,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0192,2027-05-06,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0193,2027-05-06,Thu,11:00,12:00,Planning meeting: Quarterly academic seminar on wound care (Q2),Planning,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Marketing lead, Logistics lead, nursing lead","Plan, budget, invitations/venue confirmed",Three weeks before the event.,scheduled
+BSM27-0194,2027-05-06,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0195,2027-05-07,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0196,2027-05-07,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0197,2027-05-10,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0198,2027-05-11,Tue,09:00,15:00,Internal GMP audit: documentation,Quality,QC,quarterly,QC Officer,Auditor from another department,Audit report and CAPA,"Before Eid-el-Kabir (17-18 May, estimated).",scheduled
+BSM27-0199,2027-05-11,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0200,2027-05-11,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0201,2027-05-12,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0202,2027-05-12,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0203,2027-05-13,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0204,2027-05-13,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0205,2027-05-13,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0206,2027-05-14,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0207,2027-05-14,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0208,2027-05-19,Wed,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,Moved from 2027-05-17 (holiday/closure).,scheduled
+BSM27-0209,2027-05-19,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0210,2027-05-19,Wed,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,Moved from 2027-05-18 (holiday/closure).,scheduled
+BSM27-0211,2027-05-19,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0212,2027-05-19,Wed,14:00,16:00,Monthly training: Product knowledge and clinical detailing,Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0213,2027-05-20,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0214,2027-05-20,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0215,2027-05-20,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0216,2027-05-21,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0217,2027-05-21,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0218,2027-05-24,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0219,2027-05-25,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0220,2027-05-26,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0221,2027-05-26,Wed,09:00,13:00,Mock recall of one batch,Quality,QC/Sales/Logistics,quarterly,QC Officer,"Sales lead, Logistics lead",Mock recall report,,scheduled
+BSM27-0222,2027-05-26,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0223,2027-05-27,Thu,10:00,14:00,Quarterly academic seminar on wound care (Q2),Academic,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Doctors, nurses, pharmacists, students, sales team",Attendance register; CPD certificates; feedback forms,,scheduled
+BSM27-0224,2027-05-27,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0225,2027-05-27,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0226,2027-05-28,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0227,2027-05-28,Fri,11:00,12:00,Planning meeting: Quarterly community wound care outreach (Q2),Planning,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Marketing lead, Logistics lead, nursing lead","Plan, budget, invitations/venue confirmed",Three weeks before the event.,scheduled
+BSM27-0228,2027-05-28,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0229,2027-05-28,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0230,2027-05-31,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0231,2027-05-31,Mon,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0232,2027-06-01,Tue,09:00,10:00,Customer satisfaction survey opens (closes 11 Jun),Customers,Marketing,quarterly,Marketing lead,Sales reps,Survey report,,scheduled
+BSM27-0233,2027-06-01,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0234,2027-06-01,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0235,2027-06-01,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0236,2027-06-02,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0237,2027-06-02,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0238,2027-06-03,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0239,2027-06-03,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0240,2027-06-04,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0241,2027-06-04,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0242,2027-06-07,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0243,2027-06-08,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0244,2027-06-08,Tue,10:00,12:00,Supplier evaluation,Quality,QC/Stores,quarterly,QC Officer,Store Keeper,Approved-supplier list,,scheduled
+BSM27-0245,2027-06-08,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0246,2027-06-09,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0247,2027-06-09,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0248,2027-06-10,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0249,2027-06-10,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0250,2027-06-10,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0251,2027-06-11,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0252,2027-06-11,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0253,2027-06-15,Tue,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,Moved from 2027-06-14 (holiday/closure).,scheduled
+BSM27-0254,2027-06-15,Tue,09:00,16:00,Full GMP self-inspection of the facility (15-17 Jun),Quality,QC,annual,QC Officer,All leads; external consultant if available,Self-inspection report and CAPA,"After Democracy Day (12 Jun, observed 14 Jun).",scheduled
+BSM27-0255,2027-06-15,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0256,2027-06-16,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0257,2027-06-16,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0258,2027-06-16,Wed,14:00,16:00,Monthly training: Hygiene and contamination control,Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0259,2027-06-17,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0260,2027-06-17,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0261,2027-06-17,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0262,2027-06-18,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0263,2027-06-18,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0264,2027-06-19,Sat,09:00,15:00,Quarterly community wound care outreach (Q2),Outreach,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Nurses, sales and marketing team, logistics",Patients screened and treated; referrals; photos and report,Saturday outreach.,scheduled
+BSM27-0265,2027-06-21,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0266,2027-06-21,Mon,09:00,16:00,Q2 performance check-ins (21-23 Jun),People,All,quarterly,Department leads,All staff,Check-in forms,,scheduled
+BSM27-0267,2027-06-22,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0268,2027-06-23,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0269,2027-06-23,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0270,2027-06-24,Thu,10:00,11:00,Health and safety drill,Safety,All,quarterly,Production Supervisor,All staff,Drill report,,scheduled
+BSM27-0271,2027-06-24,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0272,2027-06-24,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0273,2027-06-25,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0274,2027-06-25,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0275,2027-06-25,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0276,2027-06-28,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0277,2027-06-29,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0278,2027-06-30,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0279,2027-06-30,Wed,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0280,2027-06-30,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0281,2027-07-01,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0282,2027-07-01,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0283,2027-07-02,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0284,2027-07-02,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0285,2027-07-05,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0286,2027-07-06,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0287,2027-07-06,Tue,10:00,13:00,"Mid-year review of plan, budget and KPIs",Governance,Management,annual,Managing Director,All leads,Mid-year report for the Board,,scheduled
+BSM27-0288,2027-07-06,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0289,2027-07-06,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0290,2027-07-07,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0291,2027-07-07,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0292,2027-07-08,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0293,2027-07-08,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0294,2027-07-08,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0295,2027-07-09,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0296,2027-07-09,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0297,2027-07-12,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0298,2027-07-13,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0299,2027-07-13,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0300,2027-07-14,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0301,2027-07-14,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0302,2027-07-15,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0303,2027-07-15,Thu,10:00,10:30,Board pack circulated (Q3 Board meeting),Governance,Board,quarterly,Company Secretary,Directors,Board pack,,scheduled
+BSM27-0304,2027-07-15,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0305,2027-07-15,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0306,2027-07-16,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0307,2027-07-16,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0308,2027-07-19,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0309,2027-07-20,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0310,2027-07-21,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0311,2027-07-21,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0312,2027-07-21,Wed,14:00,16:00,"Monthly training: Deviations, CAPA and recall handling",Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0313,2027-07-22,Thu,10:00,13:00,Q3 Board of Directors meeting (with mid-year review),Governance,Board,quarterly,Board Chair,"Directors, Managing Director, Company Secretary",Minutes and resolutions,,scheduled
+BSM27-0314,2027-07-22,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0315,2027-07-22,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0316,2027-07-23,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0317,2027-07-23,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0318,2027-07-26,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0319,2027-07-27,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0320,2027-07-28,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0321,2027-07-28,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0322,2027-07-29,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0323,2027-07-29,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0324,2027-07-30,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0325,2027-07-30,Fri,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0326,2027-07-30,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0327,2027-07-30,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0328,2027-08-02,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0329,2027-08-03,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0330,2027-08-03,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0331,2027-08-03,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0332,2027-08-04,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0333,2027-08-04,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0334,2027-08-05,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0335,2027-08-05,Thu,11:00,12:00,Planning meeting: Quarterly academic seminar on wound care (Q3),Planning,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Marketing lead, Logistics lead, nursing lead","Plan, budget, invitations/venue confirmed",Three weeks before the event.,scheduled
+BSM27-0336,2027-08-05,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0337,2027-08-06,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0338,2027-08-06,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0339,2027-08-09,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0340,2027-08-10,Tue,09:00,15:00,Internal GMP audit: production and QC,Quality,QC,quarterly,QC Officer,Auditor from another department,Audit report and CAPA,"Before Id-el-Maulud (15-16 Aug, estimated).",scheduled
+BSM27-0341,2027-08-10,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0342,2027-08-10,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0343,2027-08-11,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0344,2027-08-11,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0345,2027-08-12,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0346,2027-08-12,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0347,2027-08-12,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0348,2027-08-13,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0349,2027-08-13,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0350,2027-08-17,Tue,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,Moved from 2027-08-16 (holiday/closure).,scheduled
+BSM27-0351,2027-08-17,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0352,2027-08-18,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0353,2027-08-18,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0354,2027-08-18,Wed,14:00,16:00,Monthly training: Storage and distribution practice,Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0355,2027-08-19,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0356,2027-08-19,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0357,2027-08-19,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0358,2027-08-20,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0359,2027-08-20,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0360,2027-08-23,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0361,2027-08-24,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0362,2027-08-25,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0363,2027-08-25,Wed,09:00,13:00,Mock recall of one batch,Quality,QC/Sales/Logistics,quarterly,QC Officer,"Sales lead, Logistics lead",Mock recall report,,scheduled
+BSM27-0364,2027-08-25,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0365,2027-08-26,Thu,10:00,14:00,Quarterly academic seminar on wound care (Q3),Academic,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Doctors, nurses, pharmacists, students, sales team",Attendance register; CPD certificates; feedback forms,,scheduled
+BSM27-0366,2027-08-26,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0367,2027-08-26,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0368,2027-08-27,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0369,2027-08-27,Fri,11:00,12:00,Planning meeting: Quarterly community wound care outreach (Q3),Planning,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Marketing lead, Logistics lead, nursing lead","Plan, budget, invitations/venue confirmed",Three weeks before the event.,scheduled
+BSM27-0370,2027-08-27,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0371,2027-08-27,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0372,2027-08-30,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0373,2027-08-31,Tue,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0374,2027-08-31,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0375,2027-09-01,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0376,2027-09-01,Wed,09:00,10:00,Customer satisfaction survey opens (closes 10 Sep),Customers,Marketing,quarterly,Marketing lead,Sales reps,Survey report,,scheduled
+BSM27-0377,2027-09-01,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0378,2027-09-02,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0379,2027-09-02,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0380,2027-09-03,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0381,2027-09-03,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0382,2027-09-06,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0383,2027-09-06,Mon,09:00,10:00,Annual SOP review begins (all SOPs re-approved by 30 Sep),Quality,QC,annual,QC Officer,All SOP owners,Updated SOP index,,scheduled
+BSM27-0384,2027-09-07,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0385,2027-09-07,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0386,2027-09-07,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0387,2027-09-08,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0388,2027-09-08,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0389,2027-09-09,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0390,2027-09-09,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0391,2027-09-09,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0392,2027-09-10,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0393,2027-09-10,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0394,2027-09-13,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0395,2027-09-14,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0396,2027-09-14,Tue,10:00,12:00,Supplier evaluation,Quality,QC/Stores,quarterly,QC Officer,Store Keeper,Approved-supplier list,,scheduled
+BSM27-0397,2027-09-14,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0398,2027-09-15,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0399,2027-09-15,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0400,2027-09-15,Wed,14:00,16:00,Monthly training: SOP review and recertification,Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0401,2027-09-16,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0402,2027-09-16,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0403,2027-09-16,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0404,2027-09-17,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0405,2027-09-17,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0406,2027-09-18,Sat,09:00,15:00,Quarterly community wound care outreach (Q3),Outreach,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Nurses, sales and marketing team, logistics",Patients screened and treated; referrals; photos and report,Saturday outreach.,scheduled
+BSM27-0407,2027-09-20,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0408,2027-09-20,Mon,09:00,16:00,Q3 performance check-ins (20-22 Sep),People,All,quarterly,Department leads,All staff,Check-in forms,,scheduled
+BSM27-0409,2027-09-21,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0410,2027-09-22,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0411,2027-09-22,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0412,2027-09-23,Thu,10:00,11:00,Health and safety drill,Safety,All,quarterly,Production Supervisor,All staff,Drill report,,scheduled
+BSM27-0413,2027-09-23,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0414,2027-09-23,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0415,2027-09-24,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0416,2027-09-24,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0417,2027-09-24,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0418,2027-09-27,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0419,2027-09-28,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0420,2027-09-29,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0421,2027-09-29,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0422,2027-09-30,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0423,2027-09-30,Thu,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,Moved from 2027-10-01 (holiday/closure).,scheduled
+BSM27-0424,2027-09-30,Thu,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0425,2027-09-30,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0426,2027-09-30,Thu,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,Moved from 2027-10-01 (holiday/closure).,scheduled
+BSM27-0427,2027-10-04,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0428,2027-10-05,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0429,2027-10-05,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0430,2027-10-05,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0431,2027-10-06,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0432,2027-10-06,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0433,2027-10-07,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0434,2027-10-07,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0435,2027-10-08,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0436,2027-10-08,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0437,2027-10-11,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0438,2027-10-12,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0439,2027-10-12,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0440,2027-10-13,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0441,2027-10-13,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0442,2027-10-14,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0443,2027-10-14,Thu,10:00,10:30,Board pack circulated (Q4 Board meeting),Governance,Board,quarterly,Company Secretary,Directors,Board pack,,scheduled
+BSM27-0444,2027-10-14,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0445,2027-10-14,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0446,2027-10-15,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0447,2027-10-15,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0448,2027-10-18,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0449,2027-10-19,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0450,2027-10-20,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0451,2027-10-20,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0452,2027-10-20,Wed,14:00,16:00,"Monthly training: Fire safety, first aid and spill response",Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0453,2027-10-21,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0454,2027-10-21,Thu,10:00,13:00,Q4 Board of Directors meeting,Governance,Board,quarterly,Board Chair,"Directors, Managing Director, Company Secretary",Minutes and resolutions,,scheduled
+BSM27-0455,2027-10-21,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0456,2027-10-21,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0457,2027-10-22,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0458,2027-10-22,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0459,2027-10-25,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0460,2027-10-26,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0461,2027-10-27,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0462,2027-10-27,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0463,2027-10-28,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0464,2027-10-28,Thu,11:00,12:00,Planning meeting: Quarterly academic seminar on wound care (Q4),Planning,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Marketing lead, Logistics lead, nursing lead","Plan, budget, invitations/venue confirmed",Three weeks before the event.,scheduled
+BSM27-0465,2027-10-28,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0466,2027-10-29,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0467,2027-10-29,Fri,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0468,2027-10-29,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0469,2027-10-29,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0470,2027-10-29,Fri,16:00,19:00,Company anniversary and customer appreciation event,Customers,Marketing,annual,Managing Director,"All staff, key customers",Event report,Move to the actual founding date if different.,scheduled
+BSM27-0471,2027-11-01,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0472,2027-11-02,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0473,2027-11-02,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0474,2027-11-02,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0475,2027-11-03,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0476,2027-11-03,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0477,2027-11-04,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0478,2027-11-04,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0479,2027-11-05,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0480,2027-11-05,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0481,2027-11-08,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0482,2027-11-09,Tue,09:00,15:00,Internal GMP audit: stores and distribution,Quality,QC,quarterly,QC Officer,Auditor from another department,Audit report and CAPA,,scheduled
+BSM27-0483,2027-11-09,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0484,2027-11-09,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0485,2027-11-10,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0486,2027-11-10,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0487,2027-11-11,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0488,2027-11-11,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0489,2027-11-11,Thu,11:00,12:00,Planning meeting: Quarterly community wound care outreach (Q4),Planning,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Marketing lead, Logistics lead, nursing lead","Plan, budget, invitations/venue confirmed",Three weeks before the event.,scheduled
+BSM27-0490,2027-11-11,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0491,2027-11-12,Fri,09:00,17:00,Strategy and budget retreat for FY2028 (starts 21 Dec 2027),Governance,Board/Management,annual,Managing Director,"Directors, all leads",Draft FY2028 plan and budget,,scheduled
+BSM27-0492,2027-11-12,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0493,2027-11-12,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0494,2027-11-15,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0495,2027-11-15,Mon,09:00,16:00,Annual staff appraisals and SOP/GMP recertification (15-26 Nov),People,All,annual,Managing Director,All leads and staff,Appraisal forms; training matrix,,scheduled
+BSM27-0496,2027-11-16,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0497,2027-11-17,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0498,2027-11-17,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0499,2027-11-17,Wed,14:00,16:00,"Monthly training: Leadership, teamwork and professional conduct",Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0500,2027-11-18,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0501,2027-11-18,Thu,10:00,14:00,Quarterly academic seminar on wound care (Q4),Academic,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Doctors, nurses, pharmacists, students, sales team",Attendance register; CPD certificates; feedback forms,,scheduled
+BSM27-0502,2027-11-18,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0503,2027-11-18,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0504,2027-11-19,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0505,2027-11-19,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0506,2027-11-22,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0507,2027-11-23,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0508,2027-11-24,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0509,2027-11-24,Wed,09:00,13:00,Mock recall of one batch,Quality,QC/Sales/Logistics,quarterly,QC Officer,"Sales lead, Logistics lead",Mock recall report,,scheduled
+BSM27-0510,2027-11-24,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0511,2027-11-25,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0512,2027-11-25,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0513,2027-11-26,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0514,2027-11-26,Fri,15:00,16:00,Staff meeting and recognition (Employee of the Month),People,All,monthly,Managing Director,All staff,Recognition notice,,scheduled
+BSM27-0515,2027-11-26,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0516,2027-11-29,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0517,2027-11-30,Tue,13:00,17:00,Full physical stock count and reconciliation against inventory software,Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,,scheduled
+BSM27-0518,2027-11-30,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0519,2027-12-01,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0520,2027-12-01,Wed,09:00,10:00,Customer satisfaction survey opens (closes 10 Dec),Customers,Marketing,quarterly,Marketing lead,Sales reps,Survey report,,scheduled
+BSM27-0521,2027-12-01,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0522,2027-12-02,Thu,10:00,10:30,Board pack circulated (year-end Board meeting),Governance,Board,annual,Company Secretary,Directors,Board pack,,scheduled
+BSM27-0523,2027-12-02,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0524,2027-12-02,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0525,2027-12-03,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0526,2027-12-03,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0527,2027-12-04,Sat,09:00,15:00,Quarterly community wound care outreach (Q4),Outreach,Clinical/Marketing,quarterly,Managing Director (clinical lead),"Nurses, sales and marketing team, logistics",Patients screened and treated; referrals; photos and report,Saturday outreach.,scheduled
+BSM27-0528,2027-12-06,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0529,2027-12-07,Tue,10:00,12:00,"Monthly quality review (batches, deviations, CAPA, environment)",Quality,QC,monthly,QC Officer,"Production Supervisor, Managing Director",Monthly quality report,,scheduled
+BSM27-0530,2027-12-07,Tue,10:00,12:00,Supplier evaluation,Quality,QC/Stores,quarterly,QC Officer,Store Keeper,Approved-supplier list,,scheduled
+BSM27-0531,2027-12-07,Tue,12:00,13:00,"Complaints, returns and adverse-event review",Quality,QC/Sales,monthly,QC Officer,Sales lead,Complaints register updated,,scheduled
+BSM27-0532,2027-12-07,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0533,2027-12-08,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0534,2027-12-08,Wed,10:00,11:00,Health and safety drill,Safety,All,quarterly,Production Supervisor,All staff,Drill report,,scheduled
+BSM27-0535,2027-12-08,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0536,2027-12-09,Thu,10:00,11:00,Supplier and purchasing review,Inventory,Stores,monthly,Store Keeper,"Managing Director, QC Officer",Purchasing plan,,scheduled
+BSM27-0537,2027-12-09,Thu,10:00,13:00,"Year-end Board meeting: approve FY2028 plan, budget and calendar; board evaluation",Governance,Board,annual,Board Chair,"Directors, Managing Director, Company Secretary",Approved FY2028 plan and budget,Before FY close on 20 Dec.,scheduled
+BSM27-0538,2027-12-09,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0539,2027-12-09,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0540,2027-12-10,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0541,2027-12-10,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0542,2027-12-13,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0543,2027-12-14,Tue,10:00,12:00,Financial and sales report,Finance,Finance/Sales,monthly,Accountant,"Managing Director, Sales lead",Management accounts,,scheduled
+BSM27-0544,2027-12-14,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0545,2027-12-15,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0546,2027-12-15,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0547,2027-12-15,Wed,14:00,16:00,"Monthly training: Year review: lessons from audits, complaints and recalls",Training,All,monthly,Training lead for the month,All relevant staff,"Attendance, assessment, certificates",,scheduled
+BSM27-0548,2027-12-16,Thu,09:00,11:00,Equipment maintenance check and pest-control visit,Facility,Production,monthly,Production Supervisor,Pest-control contractor,Maintenance and pest-control logs,,scheduled
+BSM27-0549,2027-12-16,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0550,2027-12-16,Thu,13:00,17:00,"Year-end stock count, day 1 (finishes 17 Dec)",Inventory,Stores,annual,Store Keeper,"Accountant, Production Supervisor",Count sheets,,scheduled
+BSM27-0551,2027-12-16,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0552,2027-12-17,Fri,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,,scheduled
+BSM27-0553,2027-12-17,Fri,13:00,17:00,Full physical stock count and reconciliation against inventory software (year-end),Inventory,Stores,monthly,Store Keeper,"Accountant, Production Supervisor",Signed reconciliation report,"Year-end count completed by 18 Dec, before FY close on 20 Dec.",scheduled
+BSM27-0554,2027-12-17,Fri,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,,scheduled
+BSM27-0555,2027-12-20,Mon,08:15,09:00,Management meeting,Governance,Management,weekly,Managing Director,All department leads,Minutes and action list,,scheduled
+BSM27-0556,2027-12-20,Mon,09:00,17:00,Financial year end: close of accounts for FY2027,Finance,Finance,annual,Accountant,Managing Director,Year-end closing reports,,scheduled
+BSM27-0557,2027-12-21,Tue,09:00,09:30,FY2028 begins,Finance,All,annual,Managing Director,All staff,,,scheduled
+BSM27-0558,2027-12-21,Tue,14:00,15:00,Production and quality review,Quality,Production/QC,weekly,Production Supervisor,QC Officer,Weekly quality note,,scheduled
+BSM27-0559,2027-12-22,Wed,08:15,08:30,SOP refresher (15 min),Training,Production,weekly,Production Supervisor,"Production, QC, stores staff",Attendance and quiz,,scheduled
+BSM27-0560,2027-12-22,Wed,14:00,15:00,Sales pipeline and key-account review,Sales,Sales/Marketing,weekly,Sales lead,"Marketing lead, sales reps",Pipeline report,,scheduled
+BSM27-0561,2027-12-22,Wed,14:00,17:00,End-of-year awards and staff appreciation,People,All,annual,Managing Director,All staff,Awards list,Last major event before the Christmas closure (24 Dec).,scheduled
+BSM27-0562,2027-12-23,Thu,11:00,12:00,Marketing content and customer-education plan,Marketing,Marketing,weekly,Marketing lead,Sales lead,Content calendar,,scheduled
+BSM27-0563,2027-12-23,Thu,11:00,12:00,Delivery performance review,Logistics,Logistics,weekly,Logistics lead,Store Keeper,Delivery report,Moved from 2027-12-24 (holiday/closure).,scheduled
+BSM27-0564,2027-12-23,Thu,15:00,16:00,Stock spot count (10 items),Inventory,Stores,weekly,Store Keeper,Accountant,Spot-count sheet; variances in inventory software,,scheduled
+BSM27-0565,2027-12-23,Thu,15:30,16:00,Week close: one-page reports to MD,Governance,All,weekly,Managing Director,All department leads,Weekly reports filed,Moved from 2027-12-24 (holiday/closure).,scheduled

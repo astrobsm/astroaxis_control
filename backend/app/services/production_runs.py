@@ -47,6 +47,23 @@ from app.services import messaging as msg
 from app.services.inventory import apply_stock_movement
 
 
+def _as_date(value):
+    """A date from whatever the caller sent.
+
+    The API hands these over as ISO strings and the service compares them
+    against real dates. Comparing a string to a date does not raise in
+    Python -- it just orders them wrongly -- so the coercion happens here,
+    once, rather than being assumed at each comparison.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return date.fromisoformat(str(value)[:10])
+
+
 def _money(value) -> Decimal:
     return Decimal(str(value or 0))
 
@@ -812,6 +829,7 @@ async def record_output(
     quantity_damaged: float = 0, damage_reason: Optional[str] = None,
     warehouse_id: Optional[UUID] = None, expiry_date=None, actor=None,
     notes: Optional[str] = None, batch_number: Optional[str] = None,
+    manufactured_on=None, require_batch_details: bool = False,
 ) -> dict:
     """Record what the run produced. Good units become stock; damage is written off.
 
@@ -824,6 +842,18 @@ async def record_output(
     Damaged output never enters `stock_levels`. It is written to
     `damaged_stock`, which is where write-offs are already recorded, so it
     cannot be sold by accident and still shows up in loss reporting.
+
+    THE DATES COME FROM THE OPERATOR
+    `manufactured_on` used to be `date.today()` -- the day the figures were
+    typed in, which is not the day the goods were made and is wrong every
+    time output is written up the next morning. Expiry was derived from a
+    shelf-life setting that nobody confirmed. Both are now taken from the
+    person recording the run, and `require_batch_details` makes them
+    compulsory for anything entered through the production screen.
+
+    They are captured even when the order already carries a batch. Under the
+    old code that branch was skipped entirely, so an order created by the
+    newer flow recorded no dates at all.
     """
     order = (await session.execute(
         text("""SELECT o.id, o.order_number, o.status, o.product_id,
@@ -871,6 +901,31 @@ async def record_output(
                     "destroys value with no counterparty, and an unexplained "
                     "write-off cannot be told apart from theft afterwards."))
 
+    # A batch that cannot say when it was made or when it expires cannot be
+    # recalled on either, and expiry is what the sales desk is asked about.
+    if require_batch_details:
+        missing = [name for name, value in (
+            ("batch number", (batch_number or "").strip()),
+            ("manufacturing date", manufactured_on),
+            ("expiry date", expiry_date),
+        ) if not value]
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail=("Recording output needs the " + ", ".join(missing)
+                        + ". These travel with the goods onto the invoice and "
+                          "are what a recall is traced by."))
+
+    if manufactured_on is not None and expiry_date is not None:
+        if _as_date(expiry_date) <= _as_date(manufactured_on):
+            raise HTTPException(
+                status_code=400,
+                detail="The expiry date has to be after the manufacturing date.")
+    if manufactured_on is not None and _as_date(manufactured_on) > date.today():
+        raise HTTPException(
+            status_code=400,
+            detail="Goods cannot have been manufactured in the future.")
+
     store = warehouse_id or order["output_warehouse_id"] or order["warehouse_id"]
     if store is None:
         raise HTTPException(status_code=400,
@@ -897,7 +952,9 @@ async def record_output(
                 days=int(round(months * 30.44)))
         made = await batches.create_batch(
             session, product_id=order["product_id"], batch_number=number,
-            manufactured_on=date.today(), expiry_date=expiry_date,
+            manufactured_on=(_as_date(manufactured_on)
+                             if manufactured_on else date.today()),
+            expiry_date=expiry_date,
             origin="PRODUCTION",
             origin_reference=str(order["order_number"]),
             notes="Issued when output was recorded for "
@@ -913,6 +970,45 @@ async def record_output(
         await _event(session, order_id=order_id, event="BATCH_ISSUED",
                      actor=actor,
                      detail="Batch " + number + " issued at output.")
+
+    else:
+        # The order arrived with a batch, so the branch above was skipped and
+        # under the old code nothing recorded the dates at all. Fill in what
+        # the batch is missing; never silently overwrite a date somebody has
+        # already set, because that is a correction and it needs to be a
+        # deliberate one.
+        existing = (await session.execute(
+            text("""SELECT manufactured_on, expiry_date, batch_number
+                      FROM product_batches WHERE id = :b"""),
+            {"b": str(batch_id)})).mappings().first()
+        if existing is not None:
+            sets, params = [], {"b": str(batch_id)}
+            if existing["manufactured_on"] is None and manufactured_on:
+                sets.append("manufactured_on = :m")
+                params["m"] = _as_date(manufactured_on)
+            if existing["expiry_date"] is None and expiry_date:
+                sets.append("expiry_date = :e")
+                params["e"] = _as_date(expiry_date)
+            if sets:
+                await session.execute(
+                    text("UPDATE product_batches SET "
+                         + ", ".join(sets) + " WHERE id = :b"), params)
+                await _event(
+                    session, order_id=order_id, event="BATCH_DATES_RECORDED",
+                    actor=actor,
+                    detail=("Manufacture and expiry recorded for batch "
+                            + str(existing["batch_number"]) + "."))
+            # A date already on the batch that disagrees with what the
+            # operator typed is worth saying out loud rather than ignoring.
+            elif manufactured_on and existing["manufactured_on"] and (
+                    _as_date(manufactured_on) != existing["manufactured_on"]):
+                raise HTTPException(
+                    status_code=409,
+                    detail=("Batch " + str(existing["batch_number"])
+                            + " is already recorded as made on "
+                            + existing["manufactured_on"].isoformat()
+                            + ". Correct the batch itself rather than "
+                              "recording a different date here."))
 
     if good > 0:
         await apply_stock_movement(

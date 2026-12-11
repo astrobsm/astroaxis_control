@@ -99,7 +99,7 @@ async def health():
 
 # Import and include API routers (no COM/Oracle dependencies)
 try:
-    from app.api import staff, attendance, products, raw_materials, stock, warehouses, production, sales, stock_management, bom, settings, auth, permissions, financial, bulk_upload, notifications, production_consumables, machines_equipment, production_completions, marketing, hr_customercare, payment_tracking, procurement, logistics, warehouse_transfers, returns, damaged_transfers, receive_transfers, legacy_debts, communication, sop, public_orders, production_tasks, profits, announcements, radio, geo, regulatory, wifi, accounting, payroll, assets, budgeting, tax, maintenance, dashboard, costs, settlements, wallet, calls, telephony_webhook, geography, distributors, portal, batches, downstream, performance, inbox, command_centre, recalls, security_review, meetings, field, opportunities, customer_dedupe, messaging, quotations, staff_engagement, reservations, delivery, customer_timeline, payments_api, paystack_webhook, conversations, whatsapp_webhook, custody, consumables, consumption, replenishment, consumption_analytics, returns_settlement, staff_offboarding, vat, qms, clinical, payment_reconciliation, audit, fulfilment, work, idcards, verify_staff
+    from app.api import staff, attendance, products, raw_materials, stock, warehouses, production, sales, stock_management, bom, settings, auth, permissions, financial, bulk_upload, notifications, production_consumables, machines_equipment, production_completions, marketing, hr_customercare, payment_tracking, procurement, logistics, warehouse_transfers, returns, damaged_transfers, receive_transfers, legacy_debts, communication, sop, public_orders, production_tasks, profits, announcements, radio, geo, regulatory, wifi, accounting, payroll, assets, budgeting, tax, maintenance, dashboard, costs, settlements, wallet, calls, telephony_webhook, geography, distributors, portal, batches, downstream, performance, inbox, command_centre, recalls, security_review, meetings, field, opportunities, customer_dedupe, messaging, quotations, staff_engagement, reservations, delivery, customer_timeline, payments_api, paystack_webhook, conversations, whatsapp_webhook, custody, consumables, consumption, replenishment, consumption_analytics, returns_settlement, staff_offboarding, vat, qms, clinical, payment_reconciliation, audit, fulfilment, work, idcards, verify_staff, recruitment, recruit_public, calendar
     
     from fastapi import Depends
     from app.api.auth import require_authenticated_user, require_admin
@@ -158,7 +158,21 @@ try:
     # address. It returns a fixed handful of public fields and NOT the
     # phone number printed on the card. Issuing and revoking cards is NOT
     # here: that is in idcards.py behind the module grant.
+    # recruit_public: the three recruitment links -- the vacancy's
+    # application form, a candidate's own page, and a new employee's
+    # handbook, assessment and electronic signature. The people using them
+    # are job applicants, so there is no account to sign in to and the long
+    # random token in the URL path IS the credential; only an HMAC
+    # fingerprint is stored, with the purpose in the message so one kind of
+    # token cannot be replayed as another.
+    #
+    # Nothing here selects a question's correct option, model answer or
+    # marking guide, no route returns another applicant's anything, and the
+    # apply route caps submissions per address per hour. Advertising,
+    # screening, scoring and deciding are NOT here: they are in
+    # recruitment.py behind the module grant.
     app.include_router(verify_staff.router)
+    app.include_router(recruit_public.router)
 
     # --- Admin only -------------------------------------------------------
     app.include_router(permissions.router, dependencies=admin_only)
@@ -174,7 +188,7 @@ try:
         consumables, consumption, replenishment,
         consumption_analytics, returns_settlement, staff_offboarding,
         vat, qms, clinical, payment_reconciliation, fulfilment, work,
-        idcards,
+        idcards, recruitment, calendar,
         staff, products, raw_materials, stock, warehouses, production, sales,
         stock_management, bom, settings, bulk_upload, notifications,
         production_consumables, machines_equipment, production_completions,

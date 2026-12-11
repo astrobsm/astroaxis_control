@@ -19,6 +19,8 @@ from app.services.receivables import (
     delete_payment as delete_payment_svc,
     recompute_invoice_paid, reconciliation_report,
     revenue_between, outstanding_receivables, ensure_invoice_for_order)
+from app.services.customer_debt import (
+    outstanding_for_customer, outstanding_all_customers)
 from app.models import Invoice, InvoiceLine, Payment, SalesOrder, SalesOrderLine, Customer, Product, StockLevel, StockMovement
 from uuid import UUID
 from datetime import datetime, timezone, timedelta
@@ -466,139 +468,49 @@ async def _legacy_debts_table_exists(session: AsyncSession) -> bool:
 async def get_debtors_dashboard(
     session: AsyncSession = Depends(get_session)
 ):
-    """Get all customers with outstanding balances (debtors dashboard) - includes legacy debts"""
+    """Every customer who owes anything, by the one shared definition.
+
+    This used to sum INVOICES and merge previous debts filtered by their
+    stored `status` flag. Invoices are created lazily here, so unpaid orders
+    with no invoice row were missing entirely -- the same gap that made this
+    screen disagree with the customer's own printed statement.
+    """
     try:
-        # Invoice-based debts
-        inv_sql = text("""
-            SELECT 
-                c.id as customer_id, c.name as customer_name, c.phone, c.email, c.address,
-                COUNT(DISTINCT i.id) as total_invoices,
-                COALESCE(SUM(i.total_amount), 0) as total_invoiced,
-                COALESCE(SUM(
-                    (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id)
-                ), 0) as total_paid,
-                MIN(i.invoice_date) as first_invoice_date,
-                MAX(i.invoice_date) as last_invoice_date,
-                MIN(i.due_date) as earliest_due_date
-            FROM customers c
-            JOIN invoices i ON i.customer_id = c.id
-            WHERE i.status != 'cancelled'
-            GROUP BY c.id, c.name, c.phone, c.email, c.address
-            HAVING COALESCE(SUM(i.total_amount), 0) - COALESCE(SUM(
-                (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.invoice_id = i.id)
-            ), 0) > 0.01
-        """)
-        inv_result = await session.execute(inv_sql)
-        inv_rows = inv_result.fetchall()
-
-        # Build a dict keyed by customer_id
-        debtors_map = {}
-        for r in inv_rows:
-            cid = str(r.customer_id)
-            total_inv = float(r.total_invoiced or 0)
-            total_pd = float(r.total_paid or 0)
-            balance = total_inv - total_pd
-            is_overdue = r.earliest_due_date and r.earliest_due_date < datetime.now(timezone.utc)
-            days_overdue = (datetime.now(timezone.utc) - r.earliest_due_date).days if is_overdue else 0
-
-            debtors_map[cid] = {
-                "customer_id": cid,
-                "customer_name": r.customer_name,
-                "phone": r.phone,
-                "email": r.email,
-                "address": r.address,
-                "invoice_count": r.total_invoices,
-                "total_invoiced": total_inv,
-                "total_paid": total_pd,
-                "balance": balance,
-                "legacy_debt_count": 0,
-                "legacy_debt_total": 0,
-                "legacy_debt_paid": 0,
-                "legacy_debt_balance": 0,
-                "is_overdue": bool(is_overdue),
-                "days_overdue": max(days_overdue, 0),
-                "earliest_due_date": r.earliest_due_date.isoformat() if r.earliest_due_date else None,
-                "last_invoice_date": r.last_invoice_date.isoformat() if r.last_invoice_date else None,
-            }
-
-        # Legacy debts (if table exists)
-        has_legacy = await _legacy_debts_table_exists(session)
-        if has_legacy:
-            ld_sql = text("""
-                SELECT 
-                    c.id as customer_id, c.name as customer_name, c.phone, c.email, c.address,
-                    COUNT(DISTINCT ld.id) as legacy_count,
-                    COALESCE(SUM(ld.original_amount), 0) as legacy_total,
-                    COALESCE(SUM(
-                        (SELECT COALESCE(SUM(ldp.amount), 0) FROM legacy_debt_payments ldp WHERE ldp.legacy_debt_id = ld.id)
-                    ), 0) as legacy_paid,
-                    MIN(ld.due_date) as legacy_earliest_due
-                FROM customers c
-                JOIN legacy_debts ld ON ld.customer_id = c.id
-                WHERE ld.status != 'paid'
-                GROUP BY c.id, c.name, c.phone, c.email, c.address
-                HAVING COALESCE(SUM(ld.original_amount), 0) - COALESCE(SUM(
-                    (SELECT COALESCE(SUM(ldp.amount), 0) FROM legacy_debt_payments ldp WHERE ldp.legacy_debt_id = ld.id)
-                ), 0) > 0.01
-            """)
-            ld_result = await session.execute(ld_sql)
-
-            for r in ld_result.fetchall():
-                cid = str(r.customer_id)
-                ld_total = float(r.legacy_total or 0)
-                ld_paid = float(r.legacy_paid or 0)
-                ld_balance = ld_total - ld_paid
-                ld_overdue = r.legacy_earliest_due and r.legacy_earliest_due < datetime.now(timezone.utc).date()
-                ld_days = (datetime.now(timezone.utc).date() - r.legacy_earliest_due).days if ld_overdue else 0
-
-                if cid in debtors_map:
-                    # Merge with existing invoice debtor
-                    debtors_map[cid]["legacy_debt_count"] = r.legacy_count
-                    debtors_map[cid]["legacy_debt_total"] = ld_total
-                    debtors_map[cid]["legacy_debt_paid"] = ld_paid
-                    debtors_map[cid]["legacy_debt_balance"] = ld_balance
-                    debtors_map[cid]["total_invoiced"] += ld_total
-                    debtors_map[cid]["total_paid"] += ld_paid
-                    debtors_map[cid]["balance"] += ld_balance
-                    if ld_overdue and ld_days > debtors_map[cid]["days_overdue"]:
-                        debtors_map[cid]["is_overdue"] = True
-                        debtors_map[cid]["days_overdue"] = ld_days
-                else:
-                    # Customer only has legacy debts, no invoices
-                    debtors_map[cid] = {
-                        "customer_id": cid,
-                        "customer_name": r.customer_name,
-                        "phone": r.phone,
-                        "email": r.email,
-                        "address": r.address,
-                        "invoice_count": 0,
-                        "total_invoiced": ld_total,
-                        "total_paid": ld_paid,
-                        "balance": ld_balance,
-                        "legacy_debt_count": r.legacy_count,
-                        "legacy_debt_total": ld_total,
-                        "legacy_debt_paid": ld_paid,
-                        "legacy_debt_balance": ld_balance,
-                        "is_overdue": bool(ld_overdue),
-                        "days_overdue": max(ld_days, 0),
-                        "earliest_due_date": r.legacy_earliest_due.isoformat() if r.legacy_earliest_due else None,
-                        "last_invoice_date": None,
-                    }
-
-        # Sort by balance descending
-        debtors = sorted(debtors_map.values(), key=lambda d: d["balance"], reverse=True)
-        total_outstanding = sum(d["balance"] for d in debtors)
+        rows = await outstanding_all_customers(session)
+        debtors = [{
+            "customer_id": r["customer_id"],
+            "customer_name": r["customer_name"],
+            "phone": r["phone"],
+            "email": r["email"],
+            "address": r["address"],
+            # Named for the old shape so the existing screen keeps working.
+            "invoice_count": r["order_count"],
+            "total_invoiced": float(r["total_billed"]),
+            "total_paid": float(r["total_paid"]),
+            "balance": float(r["total_balance"]),
+            "orders_balance": float(r["orders_balance"]),
+            "credited": float(r["orders_credited"]),
+            "legacy_debt_count": r["legacy_count"],
+            "legacy_debt_total": float(r["legacy_billed"]),
+            "legacy_debt_paid": float(r["legacy_paid"]),
+            "legacy_debt_balance": float(r["legacy_balance"]),
+            "is_overdue": r["is_overdue"],
+            "days_overdue": r["days_overdue"],
+            "earliest_due_date": r["earliest_due"],
+            "last_invoice_date": r["newest_date"],
+            "oldest_days": r["oldest_days"],
+        } for r in rows]
 
         return {
             "debtors": debtors,
             "total_debtors": len(debtors),
-            "total_outstanding": total_outstanding,
+            "total_outstanding": sum(d["balance"] for d in debtors),
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error fetching debtors: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Error fetching debtors: {str(e)}")
 
 
-# ─── CUSTOMER DEBT DETAIL ───────────────────────────────────────────────────
 @router.get('/debtors/{customer_id}')
 async def get_customer_debt_detail(
     customer_id: UUID,
@@ -742,6 +654,20 @@ async def get_customer_debt_detail(
 
         grand_balance = grand_total - grand_paid
 
+        # THE BALANCE. Asked of `customer_debt`, which owns the definition of
+        # a debt in this system, so this screen and the statement printed on
+        # the customer's invoice cannot disagree.
+        #
+        # They used to. This endpoint summed INVOICES, and invoices are
+        # created lazily here -- an unpaid order has no invoice row until
+        # somebody generates one. MALAKI PHARMARCY's invoice said 1,055,200
+        # and this screen said 802,700; the difference was a single order
+        # with no invoice row yet. The invoice-based figure also never
+        # subtracted returned goods, so it chased customers for stock sitting
+        # back in the warehouse.
+        position = await outstanding_for_customer(
+            session, customer_id=customer_id)
+
         # Merge all payments sorted by date
         all_payments = payments + legacy_payments
         all_payments.sort(key=lambda p: p.get("payment_date") or "")
@@ -752,13 +678,29 @@ async def get_customer_debt_detail(
                 "email": cust.email, "address": cust.address,
             },
             "summary": {
-                "total_invoiced": grand_total,
-                "total_paid": grand_paid,
-                "total_balance": max(grand_balance, 0),
+                # Lifetime history, from the documents actually raised. These
+                # deliberately do NOT subtract to the balance below: an order
+                # with no invoice yet is absent here but owed, and returned
+                # goods reduce the balance without being a payment.
+                "lifetime_billed": grand_total,
+                "lifetime_paid": grand_paid,
                 "invoice_count": len(invoices),
                 "legacy_debt_count": len(legacy_debts),
                 "payment_count": len(all_payments),
+
+                # The balance, from the one definition.
+                "total_balance": float(position["total_outstanding"]),
+                "orders_balance": float(position["orders_outstanding"]),
+                "previous_balance": float(position["legacy_outstanding"]),
+                "unsettled_count": position["count"],
+                "oldest_days": position["oldest_days"],
+                "credit_limit": float(position["credit_limit"]),
+                "credit_limit_exceeded": position["credit_limit_exceeded"],
             },
+            # Every unsettled document, which sums EXACTLY to total_balance.
+            # Orders with no invoice row appear here; nothing else shows them.
+            "unsettled": position["items"],
+            "aging": {k: float(v) for k, v in position["aging"].items()},
             "invoices": invoices,
             "legacy_debts": legacy_debts,
             "payments": all_payments,
@@ -778,7 +720,6 @@ async def generate_reminder_message(
     """Generate a WhatsApp debt reminder message with full breakdown and item details - includes legacy debts"""
     try:
         import urllib.parse
-        from datetime import datetime as dt_now
 
         # Customer
         cust_result = await session.execute(select(Customer).where(Customer.id == customer_id))
@@ -786,43 +727,11 @@ async def generate_reminder_message(
         if not cust:
             raise HTTPException(status_code=404, detail="Customer not found")
 
-        # Get unpaid invoices with payment totals
-        inv_sql = text("""
-            SELECT i.id, i.invoice_number, i.invoice_date, i.due_date,
-                   i.total_amount, so.order_number, so.order_date,
-                   COALESCE(SUM(p.amount), 0) as total_paid
-            FROM invoices i
-            LEFT JOIN sales_orders so ON so.id = i.sales_order_id
-            LEFT JOIN payments p ON p.invoice_id = i.id
-            WHERE i.customer_id = :customer_id AND i.status != 'cancelled' AND i.status != 'paid'
-            GROUP BY i.id, i.invoice_number, i.invoice_date, i.due_date,
-                     i.total_amount, so.order_number, so.order_date
-            HAVING (i.total_amount - COALESCE(SUM(p.amount), 0)) > 0.01
-            ORDER BY i.invoice_date ASC
-        """)
-        inv_result = await session.execute(inv_sql, {"customer_id": str(customer_id)})
-        rows = inv_result.fetchall()
-
-        # Get legacy debts for this customer
-        legacy_rows = []
-        has_legacy = await _legacy_debts_table_exists(session)
-        if has_legacy:
-            ld_sql = text("""
-                SELECT ld.id, ld.debt_number, ld.description, ld.original_amount,
-                       ld.debt_date, ld.due_date,
-                       COALESCE(SUM(ldp.amount), 0) as total_paid
-                FROM legacy_debts ld
-                LEFT JOIN legacy_debt_payments ldp ON ldp.legacy_debt_id = ld.id
-                WHERE ld.customer_id = :customer_id AND ld.status != 'paid'
-                GROUP BY ld.id, ld.debt_number, ld.description, ld.original_amount,
-                         ld.debt_date, ld.due_date
-                HAVING (ld.original_amount - COALESCE(SUM(ldp.amount), 0)) > 0.01
-                ORDER BY ld.debt_date ASC
-            """)
-            ld_result = await session.execute(ld_sql, {"customer_id": str(customer_id)})
-            legacy_rows = ld_result.fetchall()
-
-        if not rows and not legacy_rows:
+        # Asked once, of the one definition. The guard below used to test an
+        # invoice query, so a customer whose only debt was an order with no
+        # invoice row yet was told "No outstanding debt" and never chased.
+        position = await outstanding_for_customer(session, customer_id=customer_id)
+        if not position["items"]:
             return {
                 "message": "No outstanding debt for this customer.",
                 "whatsapp_message": None,
@@ -830,25 +739,16 @@ async def generate_reminder_message(
                 "summary": None,
             }
 
-        # Fetch line items for each unpaid invoice (product names + quantities)
-        invoice_ids = [str(r.id) for r in rows]
-        items_by_invoice = {}
-        if invoice_ids:
-            items_sql = text("""
-                SELECT il.invoice_id, p.name as product_name, il.quantity, il.unit_price, il.line_total
-                FROM invoice_lines il
-                JOIN products p ON p.id = il.product_id
-                WHERE il.invoice_id = ANY(:ids)
-                ORDER BY il.invoice_id, p.name
-            """)
-            items_result = await session.execute(items_sql, {"ids": invoice_ids})
-            for item in items_result.fetchall():
-                inv_id = str(item.invoice_id)
-                if inv_id not in items_by_invoice:
-                    items_by_invoice[inv_id] = []
-                items_by_invoice[inv_id].append(item)
-
         # ── Build a warm, professional, polite WhatsApp message ──
+        #
+        # Every document comes from `customer_debt`, the one definition of
+        # what a customer owes. This used to run its own invoice-based query,
+        # so a customer could be sent a reminder for LESS than the statement
+        # printed on their own invoice -- an unpaid order has no invoice row
+        # until somebody generates one. Being told two different figures by
+        # the same supplier is how a conversation about money goes wrong.
+        today = datetime.now(timezone.utc).date()
+
         lines = []
         lines.append(f"Good day {cust.name},")
         lines.append("")
@@ -857,99 +757,97 @@ async def generate_reminder_message(
         lines.append("We are writing to kindly bring to your attention the following outstanding balance(s) on your account. We understand that oversights happen, so this is just a gentle reminder to help keep your records up to date.")
         lines.append("")
         lines.append("*ACCOUNT STATEMENT - OUTSTANDING BALANCES*")
-        lines.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+        lines.append("\u2501" * 31)
 
-        grand_total = 0
-        grand_paid = 0
+        grand_total = 0.0
+        grand_paid = 0.0
         overdue_count = 0
-        today = dt_now.utcnow().date()
 
-        # ── LEGACY / PREVIOUS DEBTS SECTION ──
-        if legacy_rows:
+        previous = [i for i in position["items"] if i["kind"] == "LEGACY"]
+        orders = [i for i in position["items"] if i["kind"] == "ORDER"]
+
+        if previous:
             lines.append("")
             lines.append("*PREVIOUS / OUTSTANDING DEBTS*")
-            lines.append("─────────────────────────────")
+            lines.append("\u2500" * 29)
 
-            for r in legacy_rows:
-                total = float(r.original_amount or 0)
-                paid = float(r.total_paid or 0)
-                balance = total - paid
-                grand_total += total
-                grand_paid += paid
-
-                debt_date = r.debt_date.strftime('%d %b %Y') if r.debt_date else 'N/A'
-                due_date_str = r.due_date.strftime('%d %b %Y') if r.due_date else 'N/A'
-                is_overdue = r.due_date and r.due_date < today
-                if is_overdue:
-                    overdue_count += 1
-                    days_overdue = (today - r.due_date).days
-
-                lines.append("")
-                lines.append(f"Previous Debt: *{r.debt_number}*")
-                lines.append(f"Description: {r.description}")
-                lines.append(f"Date: {debt_date}")
-                if r.due_date:
-                    lines.append(f"Due Date: {due_date_str}")
-                if is_overdue:
-                    lines.append(f"Status: Overdue by {days_overdue} day(s)")
-
-                lines.append(f"Original Amount: NGN {total:,.2f}")
-                if paid > 0:
-                    lines.append(f"Amount Paid (Thank you!): NGN {paid:,.2f}")
-                lines.append(f"*Outstanding Balance: NGN {balance:,.2f}*")
-                lines.append("───────────────────────────")
-
-        # ── INVOICE-BASED DEBTS SECTION ──
-        if rows:
-            lines.append("")
-            lines.append("*INVOICES*")
-            lines.append("─────────────────────────────")
-
-        for r in rows:
-            total = float(r.total_amount or 0)
-            paid = float(r.total_paid or 0)
-            balance = total - paid
-            grand_total += total
-            grand_paid += paid
-
-            inv_date = r.invoice_date.strftime('%d %b %Y') if r.invoice_date else 'N/A'
-            due_date = r.due_date.strftime('%d %b %Y') if r.due_date else 'N/A'
-            is_overdue = r.due_date and r.due_date.date() < today if hasattr(r.due_date, 'date') else (r.due_date and r.due_date < today)
-            if is_overdue:
+        for it in previous:
+            grand_total += it["original_amount"]
+            grand_paid += it["paid_amount"]
+            overdue = it["due_date"] and it["due_date"][:10] < today.isoformat()
+            if overdue:
                 overdue_count += 1
-                days_overdue = (today - (r.due_date.date() if hasattr(r.due_date, 'date') else r.due_date)).days
 
             lines.append("")
-            lines.append(f"Invoice: *{r.invoice_number}*")
-            if r.order_number:
-                lines.append(f"Order Ref: {r.order_number}")
-            lines.append(f"Invoice Date: {inv_date}")
-            lines.append(f"Due Date: {due_date}")
-            if is_overdue:
-                lines.append(f"Status: Overdue by {days_overdue} day(s)")
+            lines.append(f"Previous Debt: *{it['reference']}*")
+            if it["description"]:
+                lines.append(f"Description: {it['description']}")
+            lines.append(f"Date: {it['date'][:10] if it['date'] else 'N/A'}")
+            if it["due_date"]:
+                lines.append(f"Due Date: {it['due_date'][:10]}")
+            if overdue and it["age_days"] is not None:
+                lines.append(f"Status: Overdue by {it['age_days']} day(s)")
+            lines.append(f"Original Amount: NGN {it['original_amount']:,.2f}")
+            if it["paid_amount"] > 0:
+                lines.append(f"Amount Paid (Thank you!): NGN {it['paid_amount']:,.2f}")
+            lines.append(f"*Outstanding Balance: NGN {it['balance']:,.2f}*")
+            lines.append("\u2500" * 27)
 
-            # Add item details if available
-            inv_items = items_by_invoice.get(str(r.id), [])
-            if inv_items:
+        if orders:
+            lines.append("")
+            lines.append("*ORDERS SUPPLIED*")
+            lines.append("\u2500" * 29)
+
+        for it in orders:
+            grand_total += it["original_amount"]
+            grand_paid += it["paid_amount"]
+            overdue = it["due_date"] and it["due_date"][:10] < today.isoformat()
+            if overdue:
+                overdue_count += 1
+
+            lines.append("")
+            # The invoice number where one has been raised, the order number
+            # where it has not. Quoting a blank reference invites the reply
+            # "which invoice?" and stalls the collection for a week.
+            if it["invoice_number"]:
+                lines.append(f"Invoice: *{it['invoice_number']}*")
+                lines.append(f"Order Ref: {it['reference']}")
+            else:
+                lines.append(f"Order: *{it['reference']}*")
+            lines.append(f"Date: {it['date'][:10] if it['date'] else 'N/A'}")
+            if it["due_date"]:
+                lines.append(f"Due Date: {it['due_date'][:10]}")
+            if overdue and it["age_days"] is not None:
+                lines.append(f"Status: Overdue by {it['age_days']} day(s)")
+
+            if it["lines"]:
                 lines.append("Items supplied:")
-                for item in inv_items:
-                    qty = int(item.quantity) if float(item.quantity) == int(float(item.quantity)) else float(item.quantity)
-                    lines.append(f"  - {item.product_name} x{qty} @ NGN {float(item.unit_price):,.2f} = NGN {float(item.line_total):,.2f}")
+                for item in it["lines"]:
+                    qty = item["quantity"]
+                    qty = int(qty) if float(qty) == int(float(qty)) else float(qty)
+                    lines.append(
+                        f"  - {item['product_name']} x{qty} @ NGN "
+                        f"{item['unit_price']:,.2f} = NGN {item['line_total']:,.2f}")
 
-            lines.append(f"Invoice Total: NGN {total:,.2f}")
-            if paid > 0:
-                lines.append(f"Amount Paid (Thank you!): NGN {paid:,.2f}")
-            lines.append(f"*Outstanding Balance: NGN {balance:,.2f}*")
-            lines.append("───────────────────────────")
+            lines.append(f"Order Total: NGN {it['original_amount']:,.2f}")
+            if it["paid_amount"] > 0:
+                lines.append(f"Amount Paid (Thank you!): NGN {it['paid_amount']:,.2f}")
+            # Returned goods are shown as their own line. A customer who sent
+            # stock back and sees only a smaller balance assumes a payment
+            # they do not remember making, and rings up to query it.
+            if it.get("credited_amount"):
+                lines.append(
+                    f"Less goods returned: NGN {it['credited_amount']:,.2f}")
+            lines.append(f"*Outstanding Balance: NGN {it['balance']:,.2f}*")
+            lines.append("\u2500" * 27)
 
-        grand_balance = grand_total - grand_paid
+        grand_balance = float(position["total_outstanding"])
         lines.append("")
         lines.append(f"*TOTAL OUTSTANDING BALANCE: NGN {grand_balance:,.2f}*")
         if grand_paid > 0:
             lines.append(f"(We acknowledge your previous payments totalling NGN {grand_paid:,.2f} - thank you!)")
         lines.append("")
 
-        # Payment urgency note (friendly)
         if overdue_count > 0:
             lines.append(f"We noticed {overdue_count} item(s) {'is' if overdue_count == 1 else 'are'} past the due date. We would be grateful if you could kindly arrange payment at your earliest convenience to keep your account in good standing.")
             lines.append("")
@@ -997,8 +895,8 @@ async def generate_reminder_message(
             "customer_name": cust.name,
             "customer_phone": cust.phone,
             "total_balance": grand_balance,
-            "invoice_count": len(rows),
-            "legacy_debt_count": len(legacy_rows),
+            "invoice_count": len(orders),
+            "legacy_debt_count": len(previous),
             "message": message_text,
             "whatsapp_message": message_text,
             "whatsapp_url": whatsapp_url,
@@ -1007,7 +905,7 @@ async def generate_reminder_message(
                 "total_paid": grand_paid,
                 "outstanding_balance": grand_balance,
                 "overdue_invoices": overdue_count,
-                "total_invoices": len(rows) + len(legacy_rows),
+                "total_invoices": position["count"],
             },
         }
     except HTTPException:

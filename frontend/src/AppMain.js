@@ -33,6 +33,8 @@ import ReturnTrail from './ReturnTrail';
 import PayrollRuns from './PayrollRuns';
 import StaffArchive from './StaffArchive';
 import IdCards from './IdCards';
+import Recruitment from './Recruitment';
+import Calendar, { UpcomingEventsWidget } from './Calendar';
 import { PhotoPrompt } from './PhotoCapture';
 import VatDesk from './VatDesk';
 import QmsReadiness from './QmsReadiness';
@@ -3584,7 +3586,8 @@ ${short}
  <nav className="sidebar-nav">
  {(() => {
    const GROUPS = [
-     ['Main', [['dashboard','Dashboard','grid']]],
+     ['Main', [['dashboard','Dashboard','grid'],
+      ['calendar','Company Calendar','cal']]],
      ['Products & Materials', [
        ['products','Products','box'],['rawMaterials','Raw Materials','tag'],
        ['stockManagement','Stock Management','pkg'],
@@ -3635,6 +3638,7 @@ ${short}
        ['taskDesk','Tasks & Requests','clip'],
        ['staff','Staff','users'],['staffArchive','Former Staff','users'],
        ['idCards','Staff ID Cards','card'],
+       ['recruitment','Recruitment & Onboarding','role'],
        ['hrCustomerCare','HR / Customer Care','users'],
        ['attendance','Attendance','cal'],['salaryPayroll','Salary & Payroll','card'],
        ['payrollRuns','Processed Payrolls','wallet'],
@@ -3878,6 +3882,14 @@ ${short}
  <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
  <h2>Dashboard</h2>
  <p>Comprehensive overview for operations</p>
+ </div>
+
+ {/* What the company is doing next. Returns null for anybody who has
+     not been granted the calendar, rather than showing them an error
+     on a dashboard it is only a corner of. */}
+ <div style={{marginBottom:20}}>
+ <UpcomingEventsWidget days={14} limit={6}
+ onOpenModule={() => setActiveModule('calendar')} />
  </div>
  
  {/* Birthday Notifications */}
@@ -6917,6 +6929,24 @@ ${short}
  </div>
  </div>
  <IdCards notify={notify} currentUser={currentUser} />
+ </div>
+ )}
+
+ {activeModule === 'calendar' && (
+ <div className="module-content">
+ <Calendar />
+ </div>
+ )}
+
+ {activeModule === 'recruitment' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Recruitment &amp; Onboarding</h2>
+ </div>
+ </div>
+ <Recruitment notify={notify} currentUser={currentUser} />
  </div>
  )}
 

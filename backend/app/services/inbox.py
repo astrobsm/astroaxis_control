@@ -1,4 +1,4 @@
-"""What needs attention across the whole distributor module, derived live.
+"""What needs attention across the business, derived live.
 
 WHY NOTHING HERE IS STORED
 ==========================
@@ -24,6 +24,15 @@ CRITICAL items cannot be snoozed at all. Everything else can be snoozed, but
 only for a period -- `snoozed_until` is NOT NULL in the schema, so there is no
 dismiss-forever, and an item that is still true comes back.
 
+A BROKEN CHECK COSTS ONLY ITS OWN ITEMS
+=======================================
+Each condition is a separate query against a different part of the schema, and
+they run inside separate savepoints -- see `_gather`. Run as a plain list of
+awaits, the first one to fail took the whole list with it, and a short list
+reads as "nothing needs attention" at the exact moment that is least true.
+A condition that fails now adds an item saying the list is incomplete, and the
+payload carries `incomplete` so the screen can say so too.
+
 THIS MODULE SENDS NOTHING
 =========================
 See migration e0123456789d. Push subscriptions live in a file that is destroyed
@@ -33,6 +42,8 @@ for a message nobody received would not be.
 """
 from __future__ import annotations
 
+import logging
+
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
@@ -41,6 +52,8 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _ORDER = {s: i for i, s in enumerate(SEVERITIES)}
@@ -55,7 +68,7 @@ COMMERCIAL_CATEGORIES = {
 # a picker needs to know what is about to expire. Filtering these out to protect
 # commercial confidentiality would hide a safety problem from the people
 # standing next to it.
-OPERATIONAL_CATEGORIES = {"RECALL", "STOCK"}
+OPERATIONAL_CATEGORIES = {"RECALL", "STOCK", "PRODUCTION", "SYSTEM"}
 
 MAX_SNOOZE_DAYS = 90
 
@@ -75,6 +88,157 @@ def _item(key, severity, title, detail, *, category, entity_id=None,
 # ---------------------------------------------------------------------------
 # The sources
 # ---------------------------------------------------------------------------
+
+def _qty(n, unit=None) -> str:
+    """A quantity as somebody would say it: no trailing zeros, unit attached."""
+    if n is None:
+        return "unknown"
+    shown = f"{float(n):,.2f}".rstrip("0").rstrip(".")
+    return f"{shown} {unit}" if unit else shown
+
+
+async def _consumables_running_out(session: AsyncSession) -> list[dict]:
+    """Factory consumables at or below their thresholds.
+
+    Read through `consumables.overview` instead of querying the balances
+    again. A second copy of that arithmetic would drift from the dashboard
+    within a month and then neither figure would be trusted.
+
+    Severity follows whether anybody has acted yet, not only the number on
+    the shelf. An item that is out of stock with a purchase request already
+    open is waiting on a delivery, which no amount of flagging will hurry.
+    An item that is out with nothing on order is waiting on a person, and
+    that is the one worth interrupting somebody for.
+
+    Items whose shortfall an open request already covers are dropped
+    entirely. An attention list that will not clear when you do the right
+    thing is a list people stop reading.
+    """
+    from app.services import consumables, replenishment
+
+    rows = await consumables.overview(session)
+    if not rows:
+        return []
+    on_order = await replenishment.on_order(session)
+
+    out = []
+    for r in rows:
+        state = r["status"]
+        if state not in ("out_of_stock", "critical", "low_stock"):
+            continue
+
+        ordered = float(
+            (on_order.get(r["raw_material_id"]) or {}).get("quantity") or 0)
+        gap = r.get("suggested_order")
+        covered = (ordered >= gap) if gap else (ordered > 0)
+
+        where = r["warehouse_name"] or "an unassigned location"
+        unit = r["unit"]
+        coming = (f" {_qty(ordered, unit)} is on order."
+                  if ordered > 0 else " Nothing is on order.")
+        runway = ""
+        if r.get("days_remaining") is not None:
+            runway = (f" At the recent rate of use that is about "
+                      f"{_qty(r['days_remaining'])} day(s) of cover.")
+        ask = ""
+        if r.get("suggested_order_purchase_units") is not None:
+            ask = (f" Suggested order: "
+                   f"{_qty(r['suggested_order_purchase_units'])} "
+                   f"{r.get('purchase_unit') or 'unit'}(s).")
+
+        if state == "low_stock":
+            if covered:
+                continue
+            out.append(_item(
+                f"consumable_reorder:{r['raw_material_id']}:"
+                f"{r['warehouse_id'] or 'none'}",
+                "MEDIUM",
+                f"{r['name']} has reached its reorder level",
+                f"{_qty(r['available'], unit)} available at {where}, at or "
+                f"below the reorder level of "
+                f"{_qty(r['reorder_level'], unit)}.{coming}{runway}{ask}",
+                category="STOCK", entity_id=r["raw_material_id"],
+                action="Open Consumables and raise a purchase request"))
+            continue
+
+        # Out of stock, or at the critical level.
+        if state == "out_of_stock":
+            severity = "HIGH" if covered else "CRITICAL"
+            title = f"{r['name']} is out of stock"
+            detail = (f"Nothing available at {where}, so none can be issued "
+                      f"to a production run.{coming}{ask}")
+        else:
+            severity = "HIGH"
+            title = f"{r['name']} is down to a critical level"
+            detail = (f"{_qty(r['available'], unit)} available at {where}, at "
+                      f"or below the critical level of "
+                      f"{_qty(r['critical_level'], unit)}.{coming}"
+                      f"{runway}{ask}")
+
+        out.append(_item(
+            f"consumable_short:{r['raw_material_id']}:"
+            f"{r['warehouse_id'] or 'none'}",
+            severity, title, detail,
+            category="STOCK", entity_id=r["raw_material_id"],
+            action="Open Consumables and raise a purchase request"))
+
+    return out
+
+
+async def _consumption_records_waiting(session: AsyncSession) -> list[dict]:
+    """End-of-day records that have stopped moving.
+
+    A record changes stock only when it is posted. Until then every
+    consumables figure on every screen is the figure from before that day's
+    work, so a record left sitting is not merely an unfinished task -- it is
+    a stock level that is quietly wrong, and it gets wronger each day.
+
+    That is why an approved-but-unposted record is reported alongside one
+    waiting to be checked. The checking is done; the stock is still untouched.
+    """
+    rows = (await session.execute(
+        text("""SELECT c.id, c.record_number, c.record_date, c.status,
+                       w.name AS warehouse,
+                       (CURRENT_DATE - c.record_date) AS days_old,
+                       COUNT(l.id) AS lines
+                  FROM consumption_records c
+             LEFT JOIN warehouses w ON w.id = c.warehouse_id
+             LEFT JOIN consumption_lines l ON l.record_id = c.id
+                 WHERE c.status IN ('submitted', 'approved', 'returned')
+              GROUP BY c.id, c.record_number, c.record_date, c.status,
+                       w.name"""))).mappings().all()
+
+    wording = {
+        "submitted": ("is waiting to be checked",
+                      "Check the figures and approve or return it"),
+        "approved": ("was approved but never posted",
+                     "Post it so the stock figures catch up"),
+        "returned": ("was sent back for correction",
+                     "Correct the figures and submit it again"),
+    }
+
+    out = []
+    for r in rows:
+        days = int(r["days_old"] or 0)
+        # Stale stock is the harm, and it is a function of age rather than
+        # of which step the record is stuck on.
+        severity = "HIGH" if days >= 2 else "MEDIUM"
+        said, action = wording[r["status"]]
+        age = ("recorded today" if days <= 0 else
+               "recorded yesterday" if days == 1 else
+               f"{days} days old")
+
+        out.append(_item(
+            f"consumption_waiting:{r['id']}", severity,
+            f"End-of-day record {r['record_number']} {said}",
+            f"{r['warehouse'] or 'Unknown location'}, {r['record_date']} "
+            f"({age}), {r['lines']} item(s). Consumables stock will not "
+            f"reflect this day's use until the record is posted.",
+            category="PRODUCTION", entity_id=r["id"],
+            due=r["record_date"], action=action))
+
+    return out
+
 
 async def _recalled_stock_still_out(session: AsyncSession) -> list[dict]:
     """Recalled batches with stock somewhere other than a company shelf.
@@ -324,6 +488,45 @@ async def _unfit_but_trading(session: AsyncSession) -> list[dict]:
 # The list
 # ---------------------------------------------------------------------------
 
+async def _gather(session: AsyncSession, sources: list) -> tuple:
+    """Run every condition, and say plainly if one of them could not run.
+
+    Each condition is a separate query against a different part of the
+    schema. Run as a plain list of awaits, the first one to raise took the
+    whole list with it -- and a caller that swallowed the error showed an
+    empty list, which reads as "nothing needs attention" when the truth is
+    "nobody knows". The recalled-batch items live in this list. That is not
+    an acceptable way for it to fail.
+
+    Two things make a failure survivable. Each condition runs inside its own
+    savepoint, because one failed statement poisons the transaction for every
+    query after it, so catching the error is not on its own enough to keep
+    the session usable. And a condition that fails adds an item saying so,
+    rather than quietly shortening the list.
+    """
+    items, failures = [], []
+    for name, run in sources:
+        try:
+            async with session.begin_nested():
+                items.extend(await run())
+        except Exception:
+            logger.exception("attention list: condition %r failed", name)
+            failures.append(name)
+
+    if failures:
+        items.append(_item(
+            "attention_incomplete", "HIGH",
+            "Part of this list could not be worked out",
+            f"{len(failures)} of {len(sources)} checks did not run "
+            f"({', '.join(sorted(failures))}). Anything of those kinds is "
+            f"missing here, so treat this list as incomplete rather than as "
+            f"all clear until somebody has looked at the logs.",
+            category="SYSTEM",
+            action="Report this -- the list is not telling you everything"))
+
+    return items, failures
+
+
 async def attention_items(
     session: AsyncSession, *, user=None, within_days: int = 60,
     include_snoozed: bool = False, severity: Optional[str] = None,
@@ -337,18 +540,20 @@ async def attention_items(
     may_see_commercial = (
         user is None or getattr(user, "role", None) in DISTRIBUTION_ROLES)
 
-    groups = [
-        await _recalled_stock_still_out(session),
-        await _critical_corrective_actions(session),
-        await _expiring_documents(session, within_days),
-        await _expiring_batches(session, within_days),
-        await _applications_waiting(session),
-        await _unverified_sales(session),
-        await _performance_reviews(session),
-        await _expiring_order_links(session),
-        await _unfit_but_trading(session),
+    sources = [
+        ("recalled stock", lambda: _recalled_stock_still_out(session)),
+        ("corrective actions", lambda: _critical_corrective_actions(session)),
+        ("expiring documents", lambda: _expiring_documents(session, within_days)),
+        ("expiring batches", lambda: _expiring_batches(session, within_days)),
+        ("applications", lambda: _applications_waiting(session)),
+        ("unverified sales", lambda: _unverified_sales(session)),
+        ("performance reviews", lambda: _performance_reviews(session)),
+        ("order links", lambda: _expiring_order_links(session)),
+        ("unfit distributors", lambda: _unfit_but_trading(session)),
+        ("consumables", lambda: _consumables_running_out(session)),
+        ("end-of-day records", lambda: _consumption_records_waiting(session)),
     ]
-    items = [item for group in groups for item in group]
+    items, failed_checks = await _gather(session, sources)
 
     snoozed_keys: dict = {}
     if user is not None:
@@ -393,6 +598,10 @@ async def attention_items(
         "total": len(shown),
         "snoozed_hidden": hidden,
         "withheld_by_role": withheld,
+        # The caller is told the list is partial so it can say so on screen.
+        # A count that silently undercounts is worse than no count.
+        "incomplete": bool(failed_checks),
+        "failed_checks": sorted(failed_checks),
         "sees_commercial_items": may_see_commercial,
         "computed_at": datetime.now(timezone.utc).isoformat(),
         "note": ("This list is computed from live data every time it is opened. "

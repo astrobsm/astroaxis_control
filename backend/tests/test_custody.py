@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -144,6 +145,8 @@ async def db():
         _apply(c, "b7890123456a_product_batches.py")
         _apply(c, "c2023456789b_custody_chain.py")
         _apply(c, "f2023456789e_custody_manifest.py")
+        # Adds the per-line batch confirmation columns.
+        _apply(c, "k2023456789j_batch_traceability.py")
         c.commit()
     seng.dispose()
     eng = create_async_engine(TEST_DB, future=True)
@@ -168,6 +171,20 @@ async def _user(db, role, name):
         "VALUES (:i, :e, :n, :r)"),
         {"i": str(uid), "e": f"{uid.hex[:8]}@t.local", "n": name, "r": role})
     return FakeUser(uid, role, name)
+
+
+async def _batch(db, pid, *, status="AVAILABLE", reason=None, number=None):
+    """A production batch with the dates one is now required to carry."""
+    bid = uuid.uuid4()
+    number = number or f"B-{uuid.uuid4().hex[:6].upper()}"
+    await db.execute(text(
+        """INSERT INTO product_batches
+               (id, product_id, batch_number, status, status_reason,
+                manufactured_on, expiry_date, origin)
+           VALUES (:i, :p, :n, :s, :r,
+                   CURRENT_DATE - 10, CURRENT_DATE + 700, 'PRODUCTION')"""),
+        {"i": str(bid), "p": str(pid), "n": number, "s": status, "r": reason})
+    return bid, number, date.today() + timedelta(days=700)
 
 
 async def _setup(db, *, stock=500):
@@ -639,13 +656,9 @@ async def test_a_recalled_batch_cannot_leave_through_custody(db):
     factory, sales, _, pid = await _setup(db)
     supervisor = await _user(db, "factory_supervisor", "Emeka")
 
-    batch_id = uuid.uuid4()
-    await db.execute(text(
-        """INSERT INTO product_batches
-               (id, product_id, batch_number, status, status_reason)
-           VALUES (:i, :p, :n, 'RECALLED', 'Contamination suspected')"""),
-        {"i": str(batch_id), "p": str(pid),
-         "n": f"B-{uuid.uuid4().hex[:6].upper()}"})
+    # A production batch has to say when it was made and when it expires.
+    batch_id, _, _ = await _batch(
+        db, pid, status="RECALLED", reason="Contamination suspected")
 
     with pytest.raises(Exception) as exc:
         await svc.dispatch(
@@ -686,10 +699,13 @@ async def test_loading_a_van_does_not_deduct_stock_again(db):
 
     before = await _level(db, sales, product=pid)
 
+    bid, bno, bexp = await _batch(db, pid)
     out = await svc.dispatch(
         db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
         to_warehouse_id=factory,
-        lines=[{"product_id": pid, "quantity": 20, "unit": "CTN"}],
+        lines=[{"product_id": pid, "quantity": 20, "unit": "CTN",
+                "batch_id": bid, "confirmed_batch_number": bno,
+                "confirmed_expiry_date": bexp}],
         reason="Loading for the Jos run", actor=officer,
         carrier_name="Musa", manifest_id=mid)
 
@@ -707,10 +723,13 @@ async def test_the_driver_still_has_to_sign_for_them(db):
     driver = await _user(db, "warehouse_logistics", "Musa")
     mid = await _manifest(db)
 
+    bid, bno, bexp = await _batch(db, pid)
     out = await svc.dispatch(
         db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
         to_warehouse_id=factory,
-        lines=[{"product_id": pid, "quantity": 20}],
+        lines=[{"product_id": pid, "quantity": 20, "batch_id": bid,
+                "confirmed_batch_number": bno,
+                "confirmed_expiry_date": bexp}],
         reason="Loading for the Jos run", actor=officer, manifest_id=mid)
     lines = (await db.execute(text(
         "SELECT id FROM stock_transfer_lines WHERE transfer_id = :t"),
@@ -757,10 +776,13 @@ async def test_the_database_refuses_a_van_load_that_claims_to_move_stock(db):
     factory, sales, _, pid = await _setup(db)
     officer = await _user(db, "sales_staff", "Gloria")
     mid = await _manifest(db)
+    bid, bno, bexp = await _batch(db, pid)
     out = await svc.dispatch(
         db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
         to_warehouse_id=factory,
-        lines=[{"product_id": pid, "quantity": 20}],
+        lines=[{"product_id": pid, "quantity": 20, "batch_id": bid,
+                "confirmed_batch_number": bno,
+                "confirmed_expiry_date": bexp}],
         reason="Loading", actor=officer, manifest_id=mid)
     with pytest.raises(Exception) as exc:
         await db.execute(text(
@@ -778,3 +800,123 @@ async def test_every_other_hand_off_still_moves_stock(db):
     out = await _dispatch(db, factory, sales, rid, supervisor, qty=100)
     assert out["moves_stock"] is True
     assert await _level(db, factory, raw=rid) == Decimal("400.000000")
+
+
+# ---------------------------------------------------------------------------
+# Read off the carton, not off the screen
+# ---------------------------------------------------------------------------
+# This is the last moment anybody from this company holds the goods. After it,
+# the next person to look at the batch number is the customer.
+
+@pytest.mark.asyncio
+async def test_a_van_load_must_name_its_batch(db):
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    mid = await _manifest(db)
+
+    with pytest.raises(HTTPException) as exc:
+        await svc.dispatch(
+            db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+            to_warehouse_id=factory,
+            lines=[{"product_id": pid, "quantity": 20}],
+            reason="Loading", actor=officer, manifest_id=mid)
+    assert "batch" in exc.value.detail.lower()
+
+
+@pytest.mark.asyncio
+async def test_the_batch_has_to_be_read_off_the_cartons(db):
+    """Naming the batch is not the same as having looked at it."""
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    mid = await _manifest(db)
+    bid, _, _ = await _batch(db, pid)
+
+    with pytest.raises(HTTPException) as exc:
+        await svc.dispatch(
+            db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+            to_warehouse_id=factory,
+            lines=[{"product_id": pid, "quantity": 20, "batch_id": bid}],
+            reason="Loading", actor=officer, manifest_id=mid)
+    assert "off the cartons" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_the_cartons_disagreeing_with_the_record_stops_the_dispatch(db):
+    """The whole reason for reading the batch off the goods.
+
+    If this ever passes silently, the confirmation has become a formality and
+    the wrong batch can leave on a van.
+    """
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    mid = await _manifest(db)
+    bid, _, bexp = await _batch(db, pid, number="B-REALONE")
+
+    with pytest.raises(HTTPException) as exc:
+        await svc.dispatch(
+            db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+            to_warehouse_id=factory,
+            lines=[{"product_id": pid, "quantity": 20, "batch_id": bid,
+                    "confirmed_batch_number": "B-SOMETHINGELSE",
+                    "confirmed_expiry_date": bexp}],
+            reason="Loading", actor=officer, manifest_id=mid)
+    assert "do not dispatch" in exc.value.detail.lower()
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_an_expiry_that_does_not_match_stops_the_dispatch(db):
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    mid = await _manifest(db)
+    bid, bno, _ = await _batch(db, pid)
+
+    with pytest.raises(HTTPException) as exc:
+        await svc.dispatch(
+            db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+            to_warehouse_id=factory,
+            lines=[{"product_id": pid, "quantity": 20, "batch_id": bid,
+                    "confirmed_batch_number": bno,
+                    "confirmed_expiry_date": date.today() + timedelta(days=1)}],
+            reason="Loading", actor=officer, manifest_id=mid)
+    assert "do not dispatch" in exc.value.detail.lower()
+    await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_who_checked_the_cartons_is_kept(db):
+    factory, sales, _, pid = await _setup(db)
+    officer = await _user(db, "sales_staff", "Gloria")
+    mid = await _manifest(db)
+    bid, bno, bexp = await _batch(db, pid)
+
+    out = await svc.dispatch(
+        db, kind="SALES_TO_VEHICLE", from_warehouse_id=sales,
+        to_warehouse_id=factory,
+        lines=[{"product_id": pid, "quantity": 20, "batch_id": bid,
+                "confirmed_batch_number": bno,
+                "confirmed_expiry_date": bexp}],
+        reason="Loading for the Jos run", actor=officer, manifest_id=mid)
+
+    row = (await db.execute(text(
+        """SELECT batch_confirmed_name, confirmed_batch_number,
+                  batch_confirmed_at
+             FROM stock_transfer_lines WHERE transfer_id = :t"""),
+        {"t": out["transfer_id"]})).mappings().first()
+    assert row["batch_confirmed_name"] == "Gloria"
+    assert row["confirmed_batch_number"] == bno
+    assert row["batch_confirmed_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_an_internal_move_does_not_demand_the_check(db):
+    """The goods stay in the company's hands and are checked again on arrival.
+    Demanding it everywhere would make it a box-ticking exercise."""
+    factory, sales, _, pid = await _setup(db)
+    supervisor = await _user(db, "factory_supervisor", "Emeka")
+    out = await svc.dispatch(
+        db, kind="STORE_TO_SALES", from_warehouse_id=factory,
+        to_warehouse_id=sales,
+        lines=[{"product_id": pid, "quantity": 5}],
+        reason="Replenishing the sales floor", actor=supervisor)
+    assert out["transfer_id"]

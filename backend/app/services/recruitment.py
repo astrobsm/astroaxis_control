@@ -385,7 +385,9 @@ async def update_opening(session: AsyncSession, *, opening_id, data: dict,
 
 
 async def list_openings(session: AsyncSession, *,
-                        status: Optional[str] = None) -> list[dict]:
+                        status: Optional[str] = None,
+                        staff_category: Optional[str] = None
+                        ) -> list[dict]:
     rows = (await session.execute(text("""
         SELECT o.id, o.ref, o.title, o.staff_category, o.department,
                o.location, o.employment_type, o.positions, o.status,
@@ -404,9 +406,10 @@ async def list_openings(session: AsyncSession, *,
                (SELECT count(*) FROM job_applications a
                  WHERE a.opening_id = o.id AND a.status = 'hired') AS hired
         FROM job_openings o
-        WHERE (:s IS NULL OR o.status = :s)
+        WHERE (CAST(:s AS text) IS NULL OR o.status = CAST(:s AS text))
+          AND (CAST(:cat AS text) IS NULL OR o.staff_category = CAST(:cat AS text))
         ORDER BY (o.status = 'open') DESC, o.created_at DESC
-    """), {"s": status})).mappings().all()
+    """), {"s": status, "cat": staff_category})).mappings().all()
     out = []
     for r in rows:
         d = dict(r)
@@ -491,12 +494,18 @@ async def submit_application(session: AsyncSession, *, token: str,
         raise ValueError("Please enter a phone number we can reach you on.")
     email = (data.get("email") or "").strip().lower() or None
 
+    # Matched on the LAST TEN DIGITS, which is how distributors.py and
+    # field_portal.py already match a phone number in this codebase.
+    # 0803 123 4567 and +234 803 123 4567 are one number; comparing all the
+    # digits makes them two, and a candidate who writes the international
+    # form applies twice without meaning to.
     dup = (await session.execute(text("""
         SELECT ref FROM job_applications
          WHERE opening_id = :o
-           AND (regexp_replace(phone, '[^0-9]', '', 'g') = :ph
-                OR (:em IS NOT NULL AND lower(email) = :em))
-    """), {"o": str(opening["id"]), "ph": _digits(phone),
+           AND (right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) = :ph
+                OR (CAST(:em AS text) IS NOT NULL
+                    AND lower(email) = CAST(:em AS text)))
+    """), {"o": str(opening["id"]), "ph": _digits(phone)[-10:],
            "em": email})).mappings().first()
     if dup:
         raise ValueError(
@@ -587,8 +596,8 @@ async def list_applications(session: AsyncSession, *, opening_id=None,
         FROM job_applications a
         JOIN job_openings o ON o.id = a.opening_id
         LEFT JOIN hiring_outcomes h ON h.application_id = a.id
-        WHERE (:o IS NULL OR a.opening_id = :o)
-          AND (:s IS NULL OR a.status = :s)
+        WHERE (CAST(:o AS uuid) IS NULL OR a.opening_id = CAST(:o AS uuid))
+          AND (CAST(:s AS text) IS NULL OR a.status = CAST(:s AS text))
         ORDER BY h.composite DESC NULLS LAST, a.screen_score DESC NULLS LAST,
                  a.submitted_at
     """), {"o": str(opening_id) if opening_id else None,
@@ -837,7 +846,7 @@ async def pipeline(session: AsyncSession, *, opening_id=None) -> dict:
     """The counters the desk shows at the top."""
     rows = (await session.execute(text("""
         SELECT status, count(*) AS n FROM job_applications
-        WHERE (:o IS NULL OR opening_id = :o)
+        WHERE (CAST(:o AS uuid) IS NULL OR opening_id = CAST(:o AS uuid))
         GROUP BY status
     """), {"o": str(opening_id) if opening_id else None})).mappings().all()
     counts = {s: 0 for s in APPLICATION_STATUSES}

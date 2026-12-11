@@ -108,6 +108,13 @@ CREATE TABLE customers (
     address TEXT, credit_limit NUMERIC(12,2) DEFAULT 0,
     is_active BOOLEAN DEFAULT TRUE, created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_into_id UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_reason TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_of JSONB;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_by UUID;
 CREATE TABLE products (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     sku VARCHAR(64) UNIQUE NOT NULL, name VARCHAR(255) NOT NULL,
@@ -162,6 +169,52 @@ CREATE TABLE sales_order_lines (
     unit VARCHAR(50), quantity NUMERIC(18,6) NOT NULL,
     unit_price NUMERIC(18,6) NOT NULL, line_total NUMERIC(18,2) NOT NULL
 );
+
+-- The consumables and end-of-day checks read these. They are created rather
+-- than dropped first: other test files own rows in them, and this file has
+-- no business deleting those.
+CREATE TABLE IF NOT EXISTS raw_materials (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sku VARCHAR(64) UNIQUE, name VARCHAR(255) NOT NULL,
+    unit VARCHAR(50), uom VARCHAR(50), category VARCHAR(100),
+    unit_cost NUMERIC(18,2) NOT NULL DEFAULT 0,
+    reorder_level NUMERIC(18,6)
+);
+CREATE TABLE IF NOT EXISTS app_settings (
+    key VARCHAR(80) PRIMARY KEY, value TEXT,
+    value_type VARCHAR(12) NOT NULL DEFAULT 'STRING', description TEXT,
+    updated_by UUID, updated_by_name VARCHAR(255),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS purchase_requests (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    request_number VARCHAR(64) UNIQUE NOT NULL,
+    requested_by VARCHAR(255), department VARCHAR(255),
+    category VARCHAR(64), priority VARCHAR(32),
+    status VARCHAR(32) NOT NULL DEFAULT 'submitted',
+    title VARCHAR(255), description TEXT, justification TEXT,
+    total_estimated_cost NUMERIC(18,2),
+    approved_by VARCHAR(255), approved_at TIMESTAMPTZ,
+    rejection_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS purchase_request_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    request_id UUID NOT NULL REFERENCES purchase_requests(id),
+    item_type VARCHAR(32) NOT NULL, item_name VARCHAR(255) NOT NULL,
+    item_id UUID, specification TEXT,
+    quantity NUMERIC(18,6) NOT NULL, unit VARCHAR(50),
+    estimated_unit_cost NUMERIC(18,2), estimated_total NUMERIC(18,2),
+    actual_unit_cost NUMERIC(18,2), actual_total NUMERIC(18,2),
+    notes TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE raw_materials ADD COLUMN IF NOT EXISTS uom VARCHAR(50);
+ALTER TABLE raw_materials ADD COLUMN IF NOT EXISTS category VARCHAR(100);
+ALTER TABLE raw_materials ADD COLUMN IF NOT EXISTS reorder_level NUMERIC(18,6);
+ALTER TABLE raw_materials ADD COLUMN IF NOT EXISTS is_active BOOLEAN
+    NOT NULL DEFAULT TRUE;
+ALTER TABLE stock_levels ADD COLUMN IF NOT EXISTS raw_material_id UUID;
 """
 
 MIGRATIONS = [
@@ -173,6 +226,11 @@ MIGRATIONS = [
     "c8901234567b_downstream_sales.py",
     "d9012345678c_performance.py",
     "e0123456789d_inbox_jobs.py",
+    # Needed by the consumables and end-of-day checks.
+    "d2023456789c_approval_identity.py",
+    "g2023456789f_consumables.py",
+    "h2023456789g_consumption_records.py",
+    "i2023456789h_replenishment.py",
 ]
 
 
@@ -226,6 +284,31 @@ def migrations_intact(schema):
     yield
 
 
+# Rows these tests insert are prefixed with INBOXT-, and this clears exactly
+# those. It runs before and after every test: `open_record` in
+# test_consumption loads every consumable there is, deliberately, so a single
+# consumable left behind here becomes a failure in a different file.
+async def _clear_marked_rows(session):
+    for stmt in (
+        """DELETE FROM consumption_events WHERE record_id IN
+               (SELECT id FROM consumption_records
+                 WHERE record_number LIKE 'INBOXT-%')""",
+        """DELETE FROM consumption_lines WHERE record_id IN
+               (SELECT id FROM consumption_records
+                 WHERE record_number LIKE 'INBOXT-%')""",
+        "DELETE FROM consumption_records WHERE record_number LIKE 'INBOXT-%'",
+        """DELETE FROM purchase_request_items WHERE request_id IN
+               (SELECT id FROM purchase_requests
+                 WHERE request_number LIKE 'INBOXT-%')""",
+        "DELETE FROM purchase_requests WHERE request_number LIKE 'INBOXT-%'",
+        """DELETE FROM stock_levels WHERE raw_material_id IN
+               (SELECT id FROM raw_materials WHERE sku LIKE 'INBOXT-%')""",
+        "DELETE FROM raw_materials WHERE sku LIKE 'INBOXT-%'",
+    ):
+        await session.execute(text(stmt))
+    await session.commit()
+
+
 @pytest_asyncio.fixture
 async def db(migrations_intact):
     engine = create_async_engine(TEST_DB, future=True)
@@ -238,8 +321,10 @@ async def db(migrations_intact):
             await session.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER USER"))
         await session.execute(text("DELETE FROM distributor_order_links"))
         await session.execute(text("DELETE FROM distributor_documents"))
+        await _clear_marked_rows(session)
         await session.commit()
         yield session
+        await _clear_marked_rows(session)
     await engine.dispose()
 
 
@@ -687,3 +772,363 @@ async def test_an_unknown_job_is_refused_with_the_known_ones(db):
     await db.rollback()
     assert exc.value.status_code == 404
     assert "recall_watch" in exc.value.detail
+
+
+# ---------------------------------------------------------------------------
+# Failing gracefully
+# ---------------------------------------------------------------------------
+# The list carries recalled-batch items. If one check breaking empties it,
+# the screen says "nothing needs attention" at the exact moment that is least
+# true. These two tests are the reason `_gather` exists.
+
+@pytest.mark.asyncio
+async def test_a_broken_check_does_not_empty_the_list(db, monkeypatch):
+    """The other checks still report, and the list admits it is partial."""
+    admin = await _user(db)
+    await _expiring_document(db, admin, days=10)
+
+    async def explode(_session):
+        raise RuntimeError("this check is broken")
+
+    monkeypatch.setattr(svc, "_recalled_stock_still_out", explode)
+
+    result = await svc.attention_items(db, user=admin)
+    keys = {i["key"] for i in result["items"]}
+
+    assert any(k.startswith("document_expiry:") for k in keys), \
+        "a working check lost its items because a different one failed"
+    assert result["incomplete"] is True
+    assert "recalled stock" in result["failed_checks"]
+    assert "attention_incomplete" in keys, \
+        "the list was quietly shortened instead of saying so"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_query_does_not_poison_the_checks_after_it(db, monkeypatch):
+    """The savepoint, not the try/except, is what makes this work.
+
+    One rejected statement puts the transaction into a failed state, and
+    every query after it is refused too. Catching the error is not enough on
+    its own -- without a savepoint per check, breaking the first one breaks
+    all of them.
+    """
+    admin = await _user(db)
+    await _expiring_document(db, admin, days=10)
+
+    async def bad_sql(session):
+        await session.execute(text("SELECT * FROM a_table_that_is_not_there"))
+        return []
+
+    monkeypatch.setattr(svc, "_recalled_stock_still_out", bad_sql)
+
+    result = await svc.attention_items(db, user=admin)
+
+    assert result["failed_checks"] == ["recalled stock"], \
+        "a failed query took other checks down with it"
+    assert any(i["key"].startswith("document_expiry:")
+               for i in result["items"])
+
+
+@pytest.mark.asyncio
+async def test_the_warning_reaches_people_outside_distribution(db, monkeypatch):
+    """A factory supervisor is the likeliest person to be looking.
+
+    Telling only the admin roles that the list is unreliable leaves everyone
+    else reading a short list as a clean one.
+    """
+    admin = await _user(db)
+    storeman = await _user(db, name="Factory Supervisor")
+    storeman.role = "factory_supervisor"
+
+    async def explode(_session):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(svc, "_unfit_but_trading", explode)
+
+    result = await svc.attention_items(db, user=storeman)
+    assert "attention_incomplete" in {i["key"] for i in result["items"]}
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_list_does_not_claim_to_be_incomplete(db):
+    admin = await _user(db)
+    result = await svc.attention_items(db, user=admin)
+    assert result["incomplete"] is False
+    assert result["failed_checks"] == []
+    assert "attention_incomplete" not in {i["key"] for i in result["items"]}
+
+
+# ---------------------------------------------------------------------------
+# Consumables and end-of-day records
+# ---------------------------------------------------------------------------
+# The shared test database holds consumables belonging to other test files,
+# so every assertion here is scoped to the ids this test created. A count of
+# the whole list would pass or fail depending on collection order.
+
+# Everything these tests insert is prefixed, so the fixture can clear exactly
+# what this file created and nothing a different file owns.
+MARK = "INBOXT-"
+
+
+async def _consumable(db, *, unit="pairs", on_hand=0, reserved=0,
+                      reorder=None, critical=None, target=None,
+                      per_box=None, purchase_unit=None, name=None):
+    """One consumable with a balance in one store."""
+    wid = await _warehouse(db)
+    rid = uuid.uuid4()
+    await db.execute(text(
+        """INSERT INTO raw_materials
+               (id, sku, name, unit, unit_cost, is_consumable, is_active,
+                reorder_level, critical_level, target_level,
+                purchase_unit, stock_units_per_purchase_unit)
+           VALUES (:i, :s, :n, :u, 100, TRUE, TRUE, :rl, :cl, :tl, :pu, :pb)"""),
+        {"i": str(rid), "s": f"{MARK}RM-{uuid.uuid4().hex[:8]}",
+         "n": name or f"GLOVES {uuid.uuid4().hex[:5].upper()}", "u": unit,
+         "rl": reorder, "cl": critical, "tl": target,
+         "pu": purchase_unit, "pb": per_box})
+    await db.execute(text(
+        """INSERT INTO stock_levels
+               (warehouse_id, raw_material_id, current_stock, reserved_stock)
+           VALUES (:w, :m, :c, :r)"""),
+        {"w": str(wid), "m": str(rid), "c": on_hand, "r": reserved})
+    await db.commit()
+    return rid, wid
+
+
+async def _request_for(db, rid, *, quantity, status="submitted"):
+    """An open purchase request covering some of the shortfall."""
+    req = uuid.uuid4()
+    # A rejected request must carry its reason -- the table insists, and
+    # rightly: a refusal nobody explained is not a decision anybody can act on.
+    await db.execute(text(
+        """INSERT INTO purchase_requests
+               (id, request_number, status, source, title, rejection_reason)
+           VALUES (:i, :n, :s, 'consumables', 'Replenishment', :why)"""),
+        {"i": str(req), "n": f"{MARK}PR-{uuid.uuid4().hex[:8].upper()}",
+         "s": status,
+         "why": "Budget deferred to next month" if status == "rejected"
+                else None})
+    await db.execute(text(
+        """INSERT INTO purchase_request_items
+               (request_id, item_type, item_name, item_id, quantity)
+           VALUES (:r, 'raw_material', 'Gloves', :m, :q)"""),
+        {"r": str(req), "m": str(rid), "q": quantity})
+    await db.commit()
+    return req
+
+
+def _find(result, prefix, rid):
+    for item in result["items"]:
+        if item["key"].startswith(f"{prefix}:{rid}"):
+            return item
+    return None
+
+
+@pytest.mark.asyncio
+async def test_stock_sitting_exactly_on_the_reorder_level_is_flagged(db):
+    """Inclusive boundaries. Stock AT the reorder point has reached it, and
+    this is the one moment it most needs saying."""
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=200, reorder=200, critical=50)
+
+    item = _find(await svc.attention_items(db, user=admin),
+                 "consumable_reorder", rid)
+    assert item is not None, "an item on its threshold looked healthy"
+    assert item["severity"] == "MEDIUM"
+    assert item["category"] == "STOCK"
+
+
+@pytest.mark.asyncio
+async def test_reserved_stock_is_not_available_stock(db):
+    """Stock promised to a production run cannot also be issued elsewhere."""
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=500, reserved=500, reorder=200,
+                               critical=50)
+
+    item = _find(await svc.attention_items(db, user=admin),
+                 "consumable_short", rid)
+    assert item is not None
+    assert "out of stock" in item["title"]
+
+
+@pytest.mark.asyncio
+async def test_running_out_with_nothing_on_order_cannot_be_snoozed(db):
+    """Nobody has acted yet. This is the state worth interrupting someone for."""
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=0, reorder=200, critical=50,
+                               target=1000)
+
+    item = _find(await svc.attention_items(db, user=admin),
+                 "consumable_short", rid)
+    assert item["severity"] == "CRITICAL"
+    assert item["snoozeable"] is False
+    assert "Nothing is on order" in item["detail"]
+
+
+@pytest.mark.asyncio
+async def test_running_out_with_an_order_placed_can_be_snoozed(db):
+    """Still urgent, but it is waiting on a delivery rather than on a person,
+    and an un-snoozeable item nobody can act on trains people to ignore the
+    list."""
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=0, reorder=200, critical=50,
+                               target=1000)
+    await _request_for(db, rid, quantity=1000)
+
+    item = _find(await svc.attention_items(db, user=admin),
+                 "consumable_short", rid)
+    assert item["severity"] == "HIGH"
+    assert item["snoozeable"] is True
+    assert "on order" in item["detail"]
+
+
+@pytest.mark.asyncio
+async def test_an_order_that_covers_the_gap_clears_the_reorder_item(db):
+    """The right thing was done, so the item goes away. A list that will not
+    clear is a list nobody reads."""
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=200, reorder=200, critical=50,
+                               target=1000)
+    await _request_for(db, rid, quantity=800)
+
+    assert _find(await svc.attention_items(db, user=admin),
+                 "consumable_reorder", rid) is None
+
+
+@pytest.mark.asyncio
+async def test_an_order_too_small_to_cover_the_gap_does_not_clear_it(db):
+    """Somebody ordered a fraction of what is needed. Treating any open
+    request as "handled" would hide that."""
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=200, reorder=200, critical=50,
+                               target=1000)
+    await _request_for(db, rid, quantity=10)
+
+    item = _find(await svc.attention_items(db, user=admin),
+                 "consumable_reorder", rid)
+    assert item is not None, "a token order silenced the alert"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_request_does_not_count_as_on_order(db):
+    """A rejected request brings nothing in."""
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=0, reorder=200, critical=50,
+                               target=1000)
+    await _request_for(db, rid, quantity=1000, status="rejected")
+
+    item = _find(await svc.attention_items(db, user=admin),
+                 "consumable_short", rid)
+    assert item["severity"] == "CRITICAL"
+
+
+@pytest.mark.asyncio
+async def test_healthy_stock_says_nothing(db):
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=5000, reorder=200, critical=50)
+
+    result = await svc.attention_items(db, user=admin)
+    assert _find(result, "consumable_reorder", rid) is None
+    assert _find(result, "consumable_short", rid) is None
+
+
+@pytest.mark.asyncio
+async def test_the_order_is_suggested_in_the_unit_people_buy_in(db):
+    """Fifty pairs to a box. Telling somebody to order 800 pairs invites the
+    arithmetic to be done twice, badly."""
+    admin = await _user(db)
+    rid, _ = await _consumable(db, on_hand=200, reorder=200, target=1000,
+                               per_box=50, purchase_unit="box")
+
+    item = _find(await svc.attention_items(db, user=admin),
+                 "consumable_reorder", rid)
+    assert "16 box(s)" in item["detail"], item["detail"]
+
+
+@pytest.mark.asyncio
+async def test_the_factory_supervisor_sees_consumables_items(db):
+    """Not a distribution role. If these were filtered out as commercial, the
+    alerts would be invisible to the only person who can act on them."""
+    admin = await _user(db)
+    storeman = await _user(db, name="Factory Supervisor")
+    storeman.role = "factory_supervisor"
+    rid, _ = await _consumable(db, on_hand=0, reorder=200, critical=50)
+
+    assert _find(await svc.attention_items(db, user=storeman),
+                 "consumable_short", rid) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_record_waiting_to_be_checked_appears(db):
+    admin = await _user(db)
+    rid, wid = await _consumable(db, on_hand=500, reorder=10)
+    number = f"{MARK}EOD-{uuid.uuid4().hex[:8].upper()}"
+    await db.execute(text(
+        """INSERT INTO consumption_records
+               (record_number, warehouse_id, record_date, status)
+           VALUES (:n, :w, CURRENT_DATE, 'submitted')"""),
+        {"n": number, "w": str(wid)})
+    await db.commit()
+
+    item = next((i for i in (await svc.attention_items(db, user=admin))["items"]
+                 if number in i["title"]), None)
+    assert item is not None
+    assert item["category"] == "PRODUCTION"
+    assert item["severity"] == "MEDIUM"
+    assert "waiting to be checked" in item["title"]
+
+
+@pytest.mark.asyncio
+async def test_an_approved_record_that_was_never_posted_still_appears(db):
+    """The checking is done and the stock is still untouched. Leaving this
+    out would let a day's usage go missing quietly."""
+    admin = await _user(db)
+    rid, wid = await _consumable(db, on_hand=500, reorder=10)
+    number = f"{MARK}EOD-{uuid.uuid4().hex[:8].upper()}"
+    await db.execute(text(
+        """INSERT INTO consumption_records
+               (record_number, warehouse_id, record_date, status)
+           VALUES (:n, :w, CURRENT_DATE, 'approved')"""),
+        {"n": number, "w": str(wid)})
+    await db.commit()
+
+    item = next((i for i in (await svc.attention_items(db, user=admin))["items"]
+                 if number in i["title"]), None)
+    assert item is not None
+    assert "never posted" in item["title"]
+
+
+@pytest.mark.asyncio
+async def test_an_older_record_is_more_urgent(db):
+    """Stale stock is the harm, and it gets worse each day."""
+    admin = await _user(db)
+    rid, wid = await _consumable(db, on_hand=500, reorder=10)
+    number = f"{MARK}EOD-{uuid.uuid4().hex[:8].upper()}"
+    await db.execute(text(
+        """INSERT INTO consumption_records
+               (record_number, warehouse_id, record_date, status)
+           VALUES (:n, :w, CURRENT_DATE - 4, 'submitted')"""),
+        {"n": number, "w": str(wid)})
+    await db.commit()
+
+    item = next((i for i in (await svc.attention_items(db, user=admin))["items"]
+                 if number in i["title"]), None)
+    assert item["severity"] == "HIGH"
+    assert "4 days old" in item["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_posted_record_is_not_waiting_for_anybody(db):
+    admin = await _user(db)
+    rid, wid = await _consumable(db, on_hand=500, reorder=10)
+    number = f"{MARK}EOD-{uuid.uuid4().hex[:8].upper()}"
+    await db.execute(text(
+        """INSERT INTO consumption_records
+               (record_number, warehouse_id, record_date, status,
+                posted_at, posting_reference)
+           VALUES (:n, :w, CURRENT_DATE, 'posted', NOW(), :n)"""),
+        {"n": number, "w": str(wid)})
+    await db.commit()
+
+    assert not [i for i in (await svc.attention_items(db, user=admin))["items"]
+                if number in i["title"]]

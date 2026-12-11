@@ -206,7 +206,10 @@ class CustomerBase(BaseModel):
     credit_limit: Optional[Decimal] = Field(default=0, ge=0)
 
 class CustomerCreate(CustomerBase):
-    pass
+    # Sent only when the look-alike check found something and the person
+    # entering the customer judged it a different one. The create refuses a
+    # match without it, and the reason is kept on the record forever.
+    duplicate_ack_reason: Optional[str] = Field(None, max_length=500)
 
 class CustomerUpdate(BaseModel):
     customer_code: Optional[str] = Field(None, max_length=32)
@@ -221,6 +224,11 @@ class CustomerSchema(CustomerBase):
     id: UUID
     is_active: bool
     created_at: datetime
+    created_by: Optional[UUID] = None
+    # The person's name, resolved for display. None means the fact was never
+    # recorded -- every customer added before migration r2023456789q -- and
+    # the screen says so rather than showing a guess.
+    created_by_name: Optional[str] = None
     
     class Config:
         from_attributes = True
@@ -248,12 +256,17 @@ class SalesOrderBase(BaseModel):
     notes: Optional[str] = None
 
 class SalesOrderCreate(SalesOrderBase):
+    # Accepted so an older client gets a clear refusal rather than a
+    # confusing validation error, but only 'unpaid' is honoured. An order is
+    # paid because money was recorded against it, never because somebody
+    # said so on the form -- see create_sales_order.
     payment_status: Optional[str] = Field('unpaid', pattern="^(paid|unpaid|partial)$")
     order_type: Optional[str] = Field('retail', pattern="^(retail|wholesale)$")
     lines: List[SalesOrderLineCreate] = []
 
 class SalesOrderUpdate(BaseModel):
     status: Optional[str] = Field(None, pattern="^(pending|confirmed|production|shipped|delivered|cancelled)$")
+    # Refused by the endpoint; kept only so an older client is told why.
     payment_status: Optional[str] = Field(None, pattern="^(paid|unpaid|partial)$")
     required_date: Optional[datetime] = None
     notes: Optional[str] = None

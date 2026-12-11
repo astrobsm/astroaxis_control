@@ -3,10 +3,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
-from sqlalchemy import func, text
+from sqlalchemy import bindparam, func, text
 from typing import Optional
 from uuid import UUID
 import uuid
+from types import SimpleNamespace
 from datetime import date, datetime, time, timedelta, timezone
 import io
 
@@ -35,13 +36,14 @@ from app.models import (
     user_warehouses,
     StockLevel,
     StockMovement,
+    User,
 )
 from app.schemas import (
     CustomerSchema, CustomerCreate, CustomerUpdate,
     SalesOrderSchema, SalesOrderCreate, SalesOrderUpdate,
     PaginatedResponse, ApiResponse
 )
-from app.api.auth import get_current_user
+from app.api.auth import get_current_user, require_authenticated_user
 from app.api.notifications import (
     fire_notification,
     notify_sale_created,
@@ -170,14 +172,76 @@ async def cancel_order_effects(session: AsyncSession, order: SalesOrder,
 
 
 # Customer endpoints
+@router.get('/customers/look-alikes')
+async def customer_look_alikes(
+    name: Optional[str] = Query(None),
+    phone: Optional[str] = Query(None),
+    email: Optional[str] = Query(None),
+    exclude_id: Optional[UUID] = Query(None),
+    session: AsyncSession = Depends(get_session),
+    _user: User = Depends(require_authenticated_user),
+):
+    """Existing customers that look like the one being entered.
+
+    Called before a new customer is saved. Read-only and deliberately
+    advisory: two records on one phone number are often two real customers --
+    a hospital and the nurse who orders for it, a shared office line -- and a
+    hard block would teach people to mistype a digit to get past it, which
+    produces the same duplicate with worse data.
+    """
+    from app.services.customer_merge import look_alikes
+    matches = await look_alikes(session, name=name, phone=phone, email=email,
+                                exclude_id=exclude_id)
+    return {"matches": matches, "count": len(matches)}
+
+
 @router.post('/customers', response_model=ApiResponse)
 async def create_customer(
     customer_data: CustomerCreate,
-    session: AsyncSession = Depends(get_session)
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_authenticated_user),
 ):
     """Create a new customer with auto-generated customer code"""
     try:
         data_dict = customer_data.model_dump()
+        # Who registered this customer. The router has always required a
+        # login; the name was simply never written down, so the book could
+        # say when a record appeared and never who put it there.
+        data_dict.pop('created_by', None)
+        data_dict['created_by'] = current_user.id
+
+        # Does this already exist? 108 records held 18 duplicates of each
+        # other because nothing ever looked at the point of entry.
+        from app.services.customer_merge import look_alikes
+        ack_reason = (data_dict.pop('duplicate_ack_reason', None) or '').strip()
+        matches = await look_alikes(
+            session, name=data_dict.get('name'),
+            phone=data_dict.get('phone'), email=data_dict.get('email'))
+
+        if matches and not ack_reason:
+            # 409, not 400: the request is well formed and the caller may
+            # legitimately proceed. The screen shows these and asks.
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": ("This looks like a customer you already have. "
+                                "Use the existing record, or say why this is a "
+                                "different one."),
+                    "matches": matches,
+                },
+            )
+
+        if matches:
+            data_dict['duplicate_ack_by'] = current_user.id
+            data_dict['duplicate_ack_at'] = datetime.now(timezone.utc)
+            data_dict['duplicate_ack_reason'] = ack_reason
+            # What they were actually shown when they decided. Without it,
+            # "they approved it" cannot be reconstructed a year later.
+            data_dict['duplicate_ack_of'] = [
+                {"customer_id": m["customer_id"], "name": m["name"],
+                 "reasons": m["reasons"]} for m in matches]
+        else:
+            data_dict.pop('duplicate_ack_reason', None)
         
         # Auto-generate customer_code if not provided
         if not data_dict.get('customer_code'):
@@ -207,6 +271,14 @@ async def create_customer(
             message=f"Customer '{customer.name}' created successfully (Code: {customer.customer_code})",
             data=CustomerSchema.model_validate(customer)
         )
+    except HTTPException:
+        # A deliberate status -- 409 for "this looks like an existing
+        # customer", 404, 403 -- must reach the caller as itself. The
+        # catch-all below used to flatten every one of them into a 400 with
+        # the real status buried in a string, so the screen could not tell a
+        # duplicate warning from a validation error.
+        await session.rollback()
+        raise
     except Exception as e:
         await session.rollback()
         raise HTTPException(status_code=400, detail=f"Error creating customer: {str(e)}")
@@ -216,13 +288,31 @@ async def list_customers(
     skip: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=1000),
     active_only: bool = Query(True),
+    include_merged: bool = Query(False),
     search: Optional[str] = Query(None),
     session: AsyncSession = Depends(get_session)
 ):
-    """List customers with pagination and search"""
+    """List customers with pagination and search.
+
+    MERGED RECORDS ARE EXCLUDED, and not via `active_only`. A merge sets
+    is_active = false as well, so for a while the two looked like the same
+    filter -- until this list was called with active_only=false, which is
+    what the customer screen and the deduplication screen both do, and
+    eighteen records that had been merged away came back.
+
+    A merged record is not an inactive customer. It is not a customer at all:
+    its orders, invoices and debts belong to the survivor now, and offering
+    it on a new order would split that customer's history again the moment
+    somebody picked the wrong one.
+
+    `include_merged` exists for looking at what a merge did. Nothing in the
+    app passes it.
+    """
     # Build base query with filters
     query = select(Customer)
-    
+
+    if not include_merged:
+        query = query.where(Customer.merged_into_id.is_(None))
     if active_only:
         query = query.where(Customer.is_active == True)
     
@@ -231,6 +321,8 @@ async def list_customers(
     
     # Get total count using the same filters (FIX: Remove cartesian product)
     count_query = select(func.count(Customer.id))
+    if not include_merged:
+        count_query = count_query.where(Customer.merged_into_id.is_(None))
     if active_only:
         count_query = count_query.where(Customer.is_active == True)
     if search:
@@ -247,9 +339,34 @@ async def list_customers(
     query = query.offset(skip).limit(limit)
     result = await session.execute(query)
     customers = result.scalars().all()
-    
+
+    # Who registered each one. Resolved in one query over the page rather than
+    # a lookup per row, and left as None where it was never recorded.
+    names = {}
+    ids = [c.created_by for c in customers if getattr(c, 'created_by', None)]
+    if ids:
+        # full_name or email. There is no `username` column on this table --
+        # naming one took the whole customer list down with a 500 the moment
+        # a customer existed with created_by set, which was the first one
+        # added after that column shipped.
+        #
+        # An expanding bindparam rather than ANY(:ids): asyncpg wants a real
+        # sequence for an array parameter and the codebase has been bitten by
+        # this before (see customer_debt.outstanding_for_customer).
+        rows = await session.execute(
+            text("SELECT id, full_name, email FROM users WHERE id IN :ids")
+            .bindparams(bindparam("ids", expanding=True)),
+            {"ids": [str(i) for i in ids]})
+        names = {str(r.id): (r.full_name or r.email) for r in rows}
+
+    items = []
+    for c in customers:
+        item = CustomerSchema.model_validate(c)
+        item.created_by_name = names.get(str(getattr(c, 'created_by', None) or ''))
+        items.append(item)
+
     return PaginatedResponse(
-        items=customers,
+        items=items,
         total=total,
         page=page,
         size=size,
@@ -329,6 +446,7 @@ async def create_sales_order(
 
         user_role = None
         user_id = None
+        user_payload = None
 
         if authorization and authorization.startswith("Bearer "):
             token = authorization.replace("Bearer ", "")
@@ -369,13 +487,40 @@ async def create_sales_order(
         
         # Create sales order
         order_dict = order_data.model_dump(exclude={'lines', 'order_type'})
+        # An order cannot be created already paid.
+        #
+        # It used to be able to: the form carried a payment status, choosing
+        # 'paid' set the flag and stamped payment_date, no invoice or Payment
+        # row was written, and the screen then downloaded a receipt. Thirty
+        # orders worth 2,655,370 were created that way -- each customer
+        # holding a receipt saying PAID while their statement showed the full
+        # amount outstanding, because the statement is computed from payments
+        # and there were none.
+        #
+        # Taking money at the counter is a legitimate thing to do; declaring
+        # it taken is not. Create the order, then record the payment through
+        # /api/payment-reconciliation/order/{id}/take-payment, which writes an
+        # invoice and a Payment row and returns the receipt figures.
+        declared = (order_dict.pop('payment_status', None) or 'unpaid')
+        if declared in ('paid', 'partial'):
+            raise HTTPException(
+                status_code=400,
+                detail=("An order cannot be created already marked paid -- "
+                        "that records no money anywhere and produces a "
+                        "receipt nothing stands behind. Create the order, "
+                        "then record the payment against it; the receipt "
+                        "follows from the payment."))
+
+        # created_by was resolved from the token at the top of this
+        # function and then thrown away, which is why it is NULL on every
+        # order ever raised and why "who created the order" showed nothing.
+        order_dict.pop('created_by', None)
         sales_order = SalesOrder(
             order_number=order_number,
+            payment_status='unpaid',
+            created_by=(uuid.UUID(user_id) if user_id else None),
             **order_dict
         )
-        # If payment_status is 'paid', set payment_date
-        if sales_order.payment_status == 'paid':
-            sales_order.payment_date = datetime.now(timezone.utc)
         session.add(sales_order)
         await session.flush()  # Get the ID
         
@@ -435,6 +580,27 @@ async def create_sales_order(
         # without the books knowing. No-ops unless ACCOUNTING_POSTING_ENABLED.
         await post_sale(session, order_id=sales_order.id,
                         created_by=sales_order.created_by)
+
+        # Mint the customer's delivery code HERE, at creation, so that the
+        # customer has it before anybody sets off. Issued at the dispatch
+        # desk it arrives too late to prove anything: a code first spoken
+        # aloud by the person delivering the goods is not the customer's
+        # proof that the goods arrived.
+        #
+        # Deliberately not fatal. An order must not fail to exist because a
+        # code could not be minted -- the dispatch desk can still issue one.
+        try:
+            from app.services import fulfilment as _fulfil
+            await _fulfil.issue_code(
+                session, sales_order_id=sales_order.id,
+                actor=SimpleNamespace(
+                    id=sales_order.created_by,
+                    full_name=(user_payload or {}).get("full_name"),
+                    email=(user_payload or {}).get("email"),
+                    role=user_role),
+                at_creation=True)
+        except Exception as _code_err:  # noqa: BLE001
+            print(f"[sales] delivery code not issued at creation: {_code_err}")
 
         await session.commit()
 
@@ -643,6 +809,18 @@ async def update_sales_order(
         update_data = order_data.dict(exclude_unset=True)
         new_status = update_data.get('status', old_status)
         
+        # The same hole on the way in as on the way out: this loop used to
+        # set whatever the caller sent, and `payment_status` was one of the
+        # fields the schema allowed. A PUT with {"payment_status": "paid"}
+        # declared an order settled without a naira being recorded.
+        if update_data.get('payment_status') in ('paid', 'partial'):
+            raise HTTPException(
+                status_code=400,
+                detail=("Payment status is not something to be set. It is "
+                        "derived from the payments recorded against the "
+                        "order -- record the payment and the status follows."))
+        update_data.pop('payment_status', None)
+
         for field, value in update_data.items():
             setattr(order, field, value)
         
@@ -827,6 +1005,7 @@ async def generate_invoice_pdf(
         styles = getSampleStyleSheet()
 
         statement = await invoice_statement(session, order_id=order_id)
+        vat = await _invoice_vat(session, order)
 
         def build_story(scale):
             """A fresh story at the given scale. See _render_fitted_pdf."""
@@ -847,8 +1026,20 @@ async def generate_invoice_pdf(
                     _naira(line.unit_price),
                     _naira(line.quantity * line.unit_price),
                 ])
+            # Subtotal, VAT, then the total. Both invoice routes carry
+            # the same three rows: a customer who receives one document from
+            # one route and one from the other must not see a different tax
+            # position on each.
+            items_data.append(['', '', 'Subtotal:', _naira(vat['subtotal'])])
+            items_data.append(['', '', f"VAT @ {vat['rate_shown']}:",
+                               _naira(vat['vat_total'])])
             items_data.append(['', '', 'TOTAL:',
                                _naira(order.total_amount)])
+            if vat['paid'] > 0:
+                items_data.append(['', '', 'Paid to date:',
+                                   _naira(vat['paid'])])
+                items_data.append(['', '', 'BALANCE DUE:',
+                                   _naira(vat['balance_due'])])
 
             items_table = Table(
                 items_data,
@@ -865,12 +1056,28 @@ async def generate_invoice_pdf(
                 ('FONTNAME', (0, -1), (-1, -1), 'Helvetica-Bold'),
                 ('FONTSIZE', (0, -1), (-1, -1), size(10)),
                 ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#fee2e2')),
-                ('GRID', (0, 0), (-1, -2), 0.5, colors.HexColor('#cbd5e1')),
+                ('GRID', (0, 0), (-1, -4), 0.5, colors.HexColor('#cbd5e1')),
+                ('ALIGN', (3, -3), (-1, -1), 'RIGHT'),
+                ('FONTNAME', (3, -3), (-1, -2), 'Helvetica-Bold'),
                 ('LINEABOVE', (0, -1), (-1, -1), 1.2, colors.HexColor('#991b1b')),
                 ('TOPPADDING', (0, 0), (-1, -1), 3 * scale),
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 3 * scale),
             ]))
             story.append(items_table)
+
+            if vat['part_paid']:
+                story.append(Spacer(1, 4 * scale))
+                story.append(Paragraph(
+                    f'<font size="{size(8.5)}"><b>Part payment received.</b> '
+                    f'{_naira(vat["paid"])} has been paid against this '
+                    f'order; {_naira(vat["balance_due"])} remains due.'
+                    f'</font>', styles['Normal']))
+
+            if vat.get('note'):
+                story.append(Spacer(1, 4 * scale))
+                story.append(Paragraph(
+                    f'<font size="{size(7.5)}" color="#334155">'
+                    f'<b>VAT:</b> {vat["note"]}</font>', styles['Normal']))
 
             story.extend(_statement_pdf_elements(statement, styles, scale))
             # The accounts and the policy, as one block. They were two separate
@@ -1118,8 +1325,33 @@ async def generate_receipt(
         if not order:
             raise HTTPException(status_code=404, detail="Sales order not found")
         
-        if order.payment_status == 'unpaid':
-            raise HTTPException(status_code=400, detail="Cannot generate receipt for unpaid order. Please mark as paid or record a partial payment first.")
+        # A receipt is evidence that money was received, so it is issued
+        # from a Payment row and never from the flag. Thirty orders were
+        # flagged paid with no payment behind them, and every one of those
+        # customers holds a receipt saying PAID while their statement shows
+        # the full amount outstanding. Reading the flag here is what let
+        # that happen.
+        paid_rows = (await session.execute(
+            text("""SELECT COALESCE(SUM(p.amount), 0)
+                      FROM payments p
+                      JOIN invoices i ON i.id = p.invoice_id
+                     WHERE i.sales_order_id = :o
+                       AND i.status <> 'cancelled'"""),
+            {"o": str(order_id)})).scalar() or 0
+
+        if float(paid_rows) <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No payment has been recorded against this order, so a "
+                    "receipt cannot be issued. Record the payment first "
+                    "(full or part) and the receipt follows from it."
+                    if order.payment_status == 'unpaid' else
+                    f"{order.order_number} is flagged '{order.payment_status}' "
+                    f"but has no payment record, so there is nothing to "
+                    f"receipt. Resolve it under Payment Reconciliation: "
+                    f"either record the payment that arrived, or clear the "
+                    f"flag if it never did."))
         
         # Create PDF in memory
         buffer = io.BytesIO()
@@ -1159,7 +1391,14 @@ async def generate_receipt(
         elements.append(Spacer(1, 12))
         
         # Receipt details
-        payment_label = 'PAID' if order.payment_status == 'paid' else 'PARTIAL PAYMENT'
+        # Derived from the payment rows, not from payment_status. The flag
+        # is what printed PAID on receipts for thirty orders where no money
+        # was ever recorded.
+        receipt_total = money(order.total_amount or 0)
+        receipt_paid = money(paid_rows)
+        receipt_balance = receipt_total - receipt_paid
+        payment_label = ('PAID IN FULL' if receipt_balance <= 0
+                         else 'PART PAYMENT')
         receipt_info = f"""
         <b>Receipt No:</b> {order.order_number}<br/>
         <b>Date:</b> {order.payment_date.strftime('%Y-%m-%d %H:%M') if order.payment_date else datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}<br/>
@@ -1181,7 +1420,16 @@ async def generate_receipt(
             ])
         
         # Add total row
-        table_data.append(['', '', '', 'TOTAL:', _naira(order.total_amount)])
+        table_data.append(['', '', '', 'ORDER TOTAL:',
+                           _naira(receipt_total)])
+        table_data.append(['', '', '', 'RECEIVED:', _naira(receipt_paid)])
+        # The line that makes a part payment chaseable. Without it a customer
+        # holds a receipt and neither side knows what is still owed.
+        table_data.append(['', '', '',
+                           'BALANCE OUTSTANDING:'
+                           if receipt_balance > 0 else 'BALANCE:',
+                           _naira(receipt_balance if receipt_balance > 0
+                                  else 0)])
         
         table = Table(table_data, colWidths=[3*inch, 1*inch, 0.8*inch, 1.2*inch, 1.2*inch])
         table.setStyle(TableStyle([
@@ -1204,6 +1452,14 @@ async def generate_receipt(
             '<b><font color="green">After making payment, kindly send evidence of payment via WhatsApp to: +234 702 575 5406</font></b>',
             styles['Normal']
         )
+        if receipt_balance > 0:
+            elements.append(Paragraph(
+                f'<b>This is a part payment.</b> '
+                f'{_naira(receipt_balance)} remains outstanding on '
+                f'{order.order_number} and is still owed.',
+                styles['Normal']))
+            elements.append(Spacer(1, 12))
+
         elements.append(whatsapp_notice)
         elements.append(Spacer(1, 12))
         
@@ -1229,6 +1485,90 @@ async def generate_receipt(
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error generating receipt: {str(e)}")
+
+
+async def _invoice_vat(session, order) -> dict:
+    """The VAT position for an order, from how its products are classified.
+
+    Not a constant. An invoice that prints "VAT 0%" because somebody typed a
+    zero into the template says nothing about why, and the why is the whole
+    claim: zero-rated supplies let the company recover input VAT, exempt ones
+    do not. Printing the basis is what makes the position defensible when it
+    is questioned, and it is read from the classification so the paper and
+    the system can never say different things.
+
+    Mixed baskets are handled honestly rather than averaged: the rate shown
+    is only a single rate when every line genuinely carries it.
+    """
+    from app.services import vat as vat_svc
+
+    rows = (await session.execute(text("""
+        SELECT COALESCE(p.vat_treatment, 'UNCLASSIFIED') AS treatment,
+               p.vat_treatment_basis AS basis,
+               COALESCE(SUM(sol.line_total), 0) AS net
+          FROM sales_order_lines sol
+          LEFT JOIN products p ON p.id = sol.product_id
+         WHERE sol.sales_order_id = :o
+      GROUP BY COALESCE(p.vat_treatment, 'UNCLASSIFIED'), p.vat_treatment_basis
+    """), {"o": str(order.id)})).mappings().all()
+
+    subtotal = sum((r["net"] or 0) for r in rows)
+    vat_total = Decimal("0.00")
+    rate_shown = None
+    basis = None
+
+    treatments = {r["treatment"] for r in rows}
+    for r in rows:
+        if r["treatment"] == "STANDARD":
+            vat_total += await vat_svc.vat_on(
+                session, amount=r["net"], treatment="STANDARD")
+        elif r["treatment"] == "ZERO_RATED" and not basis:
+            basis = r["basis"]
+
+    if treatments == {"ZERO_RATED"}:
+        rate_shown = "0%"
+        note = ("Zero-rated supply"
+                + (f" -- {basis}" if basis else "")
+                + ". No VAT is chargeable and none has been charged.")
+    elif treatments == {"EXEMPT"}:
+        rate_shown = "0%"
+        note = "Exempt supply. No VAT is chargeable and none has been charged."
+    elif treatments == {"UNCLASSIFIED"}:
+        # No VAT is charged today either way, so the figure is right; the
+        # wording simply does not claim a basis nobody has recorded.
+        rate_shown = "0%"
+        note = None
+    elif len(treatments) == 1 and "STANDARD" in treatments:
+        cfg = await vat_svc.config(session)
+        rate_shown = f"{cfg['standard_rate']:g}%"
+        note = None
+    else:
+        rate_shown = "mixed"
+        note = ("This invoice covers supplies with different VAT treatments; "
+                "the VAT shown is the sum of the lines that carry it.")
+
+    # What has already been paid against this order. Without it an invoice
+    # for a part-paid order prints the full amount due and asks the customer
+    # again for money they have already handed over.
+    paid = (await session.execute(
+        text("""SELECT COALESCE(SUM(p.amount), 0)
+                  FROM payments p
+                  JOIN invoices i ON i.id = p.invoice_id
+                 WHERE i.sales_order_id = :o AND i.status <> 'cancelled'"""),
+        {"o": str(order.id)})).scalar() or 0
+    paid = Decimal(str(paid))
+    gross = Decimal(str(order.total_amount or 0))
+    balance = gross - paid
+
+    return {
+        "subtotal": Decimal(str(subtotal)),
+        "rate_shown": rate_shown,
+        "vat_total": Decimal(str(vat_total)),
+        "paid": paid,
+        "balance_due": balance if balance > 0 else Decimal("0.00"),
+        "part_paid": paid > 0 and balance > 0,
+        "note": note,
+    }
 
 
 @router.get('/orders/{order_id}/invoice')
@@ -1261,6 +1601,7 @@ async def generate_invoice(
         # PDF gets it -- there is no code path that prints the invoice without
         # the balance the customer is actually being asked for.
         statement = await invoice_statement(session, order_id=order_id)
+        vat = await _invoice_vat(session, order)
 
         def build_story(scale):
             """A fresh story at the given scale. See _render_fitted_pdf."""
@@ -1280,8 +1621,23 @@ async def generate_invoice(
                     _naira(line.unit_price),
                     _naira(line.line_total),
                 ])
-            table_data.append(['', '', '', 'TOTAL DUE:',
-                               _naira(order.total_amount)])
+            # Subtotal, VAT, then what is owed. A total with no VAT line
+            # above it leaves the customer to guess whether tax is included.
+            table_data.append(['', '', '', 'Subtotal:',
+                               _naira(vat['subtotal'])])
+            table_data.append(['', '', '',
+                               f"VAT @ {vat['rate_shown']}:",
+                               _naira(vat['vat_total'])])
+            if vat['paid'] > 0:
+                table_data.append(['', '', '', 'Order total:',
+                                   _naira(order.total_amount)])
+                table_data.append(['', '', '', 'Paid to date:',
+                                   _naira(vat['paid'])])
+                table_data.append(['', '', '', 'BALANCE DUE:',
+                                   _naira(vat['balance_due'])])
+            else:
+                table_data.append(['', '', '', 'TOTAL DUE:',
+                                   _naira(order.total_amount)])
 
             table = Table(
                 table_data,
@@ -1305,6 +1661,24 @@ async def generate_invoice(
                 ('BOTTOMPADDING', (0, 0), (-1, -1), 3 * scale),
             ]))
             elements.append(table)
+
+            if vat['part_paid']:
+                elements.append(Spacer(1, 4 * scale))
+                elements.append(Paragraph(
+                    f'<font size="{size(8.5)}"><b>Part payment received.</b> '
+                    f'{_naira(vat["paid"])} has been paid against this '
+                    f'order; {_naira(vat["balance_due"])} remains due.'
+                    f'</font>', styles['Normal']))
+
+            if vat.get('note'):
+                # Printed on the invoice itself, not kept in the system. A
+                # zero rating that cannot state its basis is the first thing
+                # an audit disallows, and the customer's copy is where it has
+                # to appear.
+                elements.append(Spacer(1, 4 * scale))
+                elements.append(Paragraph(
+                    f'<font size="{size(7.5)}" color="#334155">'
+                    f'<b>VAT:</b> {vat["note"]}</font>', styles['Normal']))
 
             elements.extend(_statement_pdf_elements(statement, styles, scale))
             elements.append(Paragraph(

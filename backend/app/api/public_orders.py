@@ -152,10 +152,15 @@ async def _find_or_create_customer(
     session: AsyncSession, info: PublicCustomerInfo
 ) -> Customer:
     phone_norm = re.sub(r"\D", "", info.phone or "")
+    # Merged records are excluded from both lookups. Matching one would
+    # attach a new order to a customer that no longer exists, splitting the
+    # history somebody had just finished combining -- and the duplicate would
+    # quietly come back.
     candidate = None
     if phone_norm:
         result = await session.execute(
-            select(Customer).where(Customer.phone.isnot(None))
+            select(Customer).where(Customer.phone.isnot(None),
+                                   Customer.merged_into_id.is_(None))
         )
         for c in result.scalars().all():
             if re.sub(r"\D", "", c.phone or "") == phone_norm:
@@ -164,10 +169,11 @@ async def _find_or_create_customer(
     if candidate is None and info.email:
         result = await session.execute(
             select(Customer).where(
-                func.lower(Customer.email) == info.email.lower()
+                func.lower(Customer.email) == info.email.lower(),
+                Customer.merged_into_id.is_(None),
             )
         )
-        candidate = result.scalar_one_or_none()
+        candidate = result.scalars().first()
 
     if candidate is not None:
         updated = False
@@ -746,3 +752,23 @@ async def download_customer_order_evidence(
         raise HTTPException(status_code=404, detail="Evidence file not found")
     return FileResponse(str(target), filename=safe_name)
 
+
+
+# ---------------------------------------------------------------------------
+# The customer's own delivery link
+# ---------------------------------------------------------------------------
+#
+# NO ACCOUNT, NO SESSION, NO LOGIN PAGE. The link goes to a customer who has
+# never signed in to anything and never will. Putting a login in front of it
+# made the QR code unreachable, so the four digits in the same message were
+# the only thing that ever worked.
+#
+# Nothing here is a secret the holder does not already have: the PIN was in
+# the same WhatsApp message as the link. The page turns it into something a
+# delivery person can scan.
+
+@router.get("/delivery/{token}")
+async def delivery_code_page_data(token: str,
+                                  session: AsyncSession = Depends(get_session)):
+    from app.services import fulfilment as _f
+    return await _f.code_for_customer(session, token=token)

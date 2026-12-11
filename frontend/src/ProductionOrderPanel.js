@@ -244,6 +244,11 @@ function OutputForm({ data, orderId, onDone, onCancel, notify }) {
   const [damaged, setDamaged] = useState('0');
   const [reason, setReason] = useState('');
   const [batchNo, setBatchNo] = useState('');
+  // Defaulted to today because most runs are written up the same day, but it
+  // is an input, not an assumption: a run written up the next morning was not
+  // manufactured the next morning, and the date travels onto the invoice.
+  const [madeOn, setMadeOn] = useState(() => new Date().toISOString().slice(0, 10));
+  const [expiry, setExpiry] = useState('');
   const [busy, setBusy] = useState(false);
   // Orders from the older module carry no batch. One is generated if this is
   // left blank, because finished goods with no batch cannot be recalled.
@@ -266,6 +271,14 @@ function OutputForm({ data, orderId, onDone, onCancel, notify }) {
     if (d > 0 && reason.trim().length < 3) {
       notify?.('Damaged output needs a reason', 'error'); return;
     }
+    if (!madeOn || !expiry) {
+      notify?.('The manufacturing and expiry dates are both needed', 'error');
+      return;
+    }
+    if (expiry <= madeOn) {
+      notify?.('The expiry date has to be after the manufacturing date', 'error');
+      return;
+    }
     setBusy(true);
     try {
       const r = await req(`/api/bom/production-orders/${orderId}/output`, {
@@ -276,6 +289,8 @@ function OutputForm({ data, orderId, onDone, onCancel, notify }) {
           quantity_damaged: d,
           damage_reason: d > 0 ? reason.trim() : null,
           batch_number: needsBatch && batchNo.trim() ? batchNo.trim() : null,
+          manufactured_on: madeOn,
+          expiry_date: expiry,
         }),
       });
       notify?.(r.detail, 'success');
@@ -303,7 +318,8 @@ function OutputForm({ data, orderId, onDone, onCancel, notify }) {
         Good output enters stock against batch{' '}
         <strong>{data.order.batch_number || (batchNo.trim() || 'a number generated now')}</strong>,
         so it can be traced in a recall. Damaged output is written off and never
-        becomes sellable.
+        becomes sellable. The dates below go onto the customer&rsquo;s invoice
+        and are read back off the cartons before the goods leave.
       </Banner>
 
       {needsBatch && (
@@ -318,6 +334,28 @@ function OutputForm({ data, orderId, onDone, onCancel, notify }) {
                  placeholder="e.g. HWG-CTN-261010-01" />
         </div>
       )}
+
+      <div style={{
+        display: 'grid', gap: space(1.5), marginTop: space(1.5),
+        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+      }}>
+        <label>
+          <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>
+            Manufactured on
+          </div>
+          <input style={inputStyle} type="date" value={madeOn}
+                 max={new Date().toISOString().slice(0, 10)}
+                 onChange={(e) => setMadeOn(e.target.value)} />
+        </label>
+        <label>
+          <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: 4 }}>
+            Expires on
+          </div>
+          <input style={inputStyle} type="date" value={expiry}
+                 min={madeOn}
+                 onChange={(e) => setExpiry(e.target.value)} />
+        </label>
+      </div>
 
       <div style={{
         display: 'grid', gap: space(1.5), marginTop: space(1.5),

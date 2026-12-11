@@ -118,6 +118,16 @@ KINDS: dict[str, dict] = {
 CONDITIONS = ("good", "short", "over", "damaged", "rejected")
 
 
+# Releasing goods to a vehicle is the last moment anybody from this company
+# holds the cartons. After that the next person to look at the batch number is
+# the customer. So this is where the batch and the expiry get checked against
+# the physical goods rather than against the record that was already believed.
+#
+# Internal warehouse moves are not on this list: the goods stay in the
+# company's hands and the next custody step checks them again anyway.
+CONFIRM_BATCH_BEFORE_RELEASE = ("SALES_TO_VEHICLE",)
+
+
 def _money(value) -> Decimal:
     return Decimal(str(value or 0))
 
@@ -201,6 +211,13 @@ async def dispatch(
 
     `lines` is a list of dicts, each naming EITHER product_id OR
     raw_material_id, plus `quantity` and optionally `batch_id` and `unit`.
+
+    For the kinds in `CONFIRM_BATCH_BEFORE_RELEASE`, each product line must
+    also carry `confirmed_batch_number` and `confirmed_expiry_date` -- what
+    the person releasing the goods actually read off the cartons. They are
+    checked against the batch record and the release is refused if the two
+    disagree, because that disagreement is exactly what nobody wants to
+    discover during a recall.
     """
     kind = (kind or "WAREHOUSE").upper()
     if kind not in KINDS:
@@ -280,17 +297,75 @@ async def dispatch(
             raise HTTPException(status_code=400,
                                 detail="Every line needs a quantity above zero.")
 
+        confirmed_batch = (raw.get("confirmed_batch_number") or "").strip()
+        confirmed_expiry = raw.get("confirmed_expiry_date")
+
+        if kind in CONFIRM_BATCH_BEFORE_RELEASE and product_id:
+            if not raw.get("batch_id"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=("Goods going onto a vehicle have to name their "
+                            "batch. A delivery that cannot say which batch "
+                            "it carried cannot be recalled afterwards."))
+            if not confirmed_batch or not confirmed_expiry:
+                raise HTTPException(
+                    status_code=400,
+                    detail=("Read the batch number and expiry date off the "
+                            "cartons and enter them before releasing. This is "
+                            "the last point at which anybody here sees the "
+                            "goods."))
+
+            on_record = (await session.execute(
+                text("""SELECT batch_number, expiry_date, status
+                          FROM product_batches WHERE id = :b"""),
+                {"b": str(raw["batch_id"])})).mappings().first()
+            if on_record is None:
+                raise HTTPException(status_code=404,
+                                    detail="That batch does not exist.")
+            # The point of reading the carton is to catch the case where the
+            # shelf and the record disagree. Saying so now is cheap; finding
+            # out during a recall is not.
+            if (on_record["batch_number"] or "").strip() != confirmed_batch:
+                raise HTTPException(
+                    status_code=409,
+                    detail=("The cartons say batch " + confirmed_batch
+                            + " but the record says "
+                            + str(on_record["batch_number"])
+                            + ". Do not dispatch until that is resolved."))
+            if (on_record["expiry_date"] is not None
+                    and str(on_record["expiry_date"])[:10]
+                    != str(confirmed_expiry)[:10]):
+                raise HTTPException(
+                    status_code=409,
+                    detail=("The cartons expire " + str(confirmed_expiry)[:10]
+                            + " but the record says "
+                            + str(on_record["expiry_date"])
+                            + ". Do not dispatch until that is resolved."))
+
         await session.execute(
             text("""INSERT INTO stock_transfer_lines
                         (transfer_id, product_id, raw_material_id, batch_id,
-                         unit, dispatched_quantity, unit_cost)
-                    VALUES (:t, :p, :m, :b, :u, :q, :c)"""),
+                         unit, dispatched_quantity, unit_cost,
+                         confirmed_batch_number, confirmed_expiry_date,
+                         batch_confirmed_at, batch_confirmed_by,
+                         batch_confirmed_name)
+                    VALUES (:t, :p, :m, :b, :u, :q, :c, :cb, :ce,
+                            :cat, :by, :byname)"""),
             {"t": str(transfer_id),
              "p": str(product_id) if product_id else None,
              "m": str(material_id) if material_id else None,
              "b": str(raw["batch_id"]) if raw.get("batch_id") else None,
              "u": raw.get("unit"), "q": float(qty),
-             "c": raw.get("unit_cost")})
+             "c": raw.get("unit_cost"),
+             "cb": confirmed_batch or None,
+             "ce": confirmed_expiry or None,
+             # Decided here rather than in a CASE. Binding one parameter both
+             # as a column value and inside a comparison leaves asyncpg unable
+             # to deduce a single type for it and it refuses the statement --
+             # the same trap documented in messaging.set_consent.
+             "cat": (datetime.now(timezone.utc) if confirmed_batch else None),
+             "by": _id(actor) if confirmed_batch else None,
+             "byname": _name(actor) if confirmed_batch else None})
 
         if moves_stock:
             # Out of the sender now. Waiting for acknowledgement before

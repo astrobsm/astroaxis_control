@@ -71,6 +71,7 @@ PRIORITIES = ("COMMERCIAL", "RELATIONSHIP")
 
 TYPES = {
     "UNPAID_INVOICE": "COMMERCIAL",
+    "PREVIOUS_DEBT": "COMMERCIAL",
     "REORDER_DUE": "COMMERCIAL",
     "DORMANT": "COMMERCIAL",
     "HIGH_VALUE_QUIET": "COMMERCIAL",
@@ -83,6 +84,10 @@ TYPES = {
 # earned, because it is the company's cash and it is already late.
 RANK = {
     "UNPAID_INVOICE": 0,
+    # Debt carried over from before the ERP. Ranked beside an unpaid invoice
+    # because it is the same thing -- money already owed -- and the oldest
+    # of it is the least likely to be collected if nobody calls.
+    "PREVIOUS_DEBT": 0,
     # A quotation the customer is holding is the warmest thing on this list:
     # they asked for a price and have not said no. It outranks a reorder
     # reminder, which is a guess by comparison.
@@ -136,30 +141,85 @@ def _finding(*, type_, customer, reason, action, value=0, detail=None,
 # ---------------------------------------------------------------------------
 
 async def _unpaid_invoices(session: AsyncSession) -> list[dict]:
-    """Invoices past their due date with money still on them.
+    """Orders past their due date with money still on them.
 
     First in the ranking: this is the company's own cash, already late.
     """
     rows = (await session.execute(text("""
+        -- Orders, not invoices. Invoices are created lazily here, so an
+        -- invoice-based query could not see an unpaid order until somebody
+        -- happened to generate its invoice -- and those customers were never
+        -- put on anyone's list to call. Credits are subtracted, so nobody is
+        -- chased for goods already back in the warehouse.
+        --
+        -- The DUE DATE still comes from the invoice where one exists: that is
+        -- the date payment was actually agreed for. `required_date` is when
+        -- the goods were wanted, not when the money was, so it is only a
+        -- fallback for an order that has no invoice yet.
+        --
+        -- ::date on every side. These columns are TIMESTAMPTZ in this
+        -- database, and date minus timestamptz yields an INTERVAL, not a
+        -- number of days -- which reached production as a 500 because the
+        -- test schema declared the column DATE and the subtraction therefore
+        -- returned an integer there.
+        WITH o AS (
+            SELECT so.customer_id, so.id,
+                   COALESCE(inv.due_date, so.required_date, so.order_date)
+                       AS due_date,
+                   so.total_amount - COALESCE(paid.amount, 0)
+                                   - COALESCE(cr.credited, 0) AS balance
+              FROM sales_orders so
+              LEFT JOIN LATERAL (
+                    SELECT i.due_date FROM invoices i
+                     WHERE i.sales_order_id = so.id
+                       AND i.status <> 'cancelled'
+                     ORDER BY i.due_date NULLS LAST
+                     LIMIT 1
+              ) inv ON TRUE
+              LEFT JOIN (
+                    SELECT i2.sales_order_id, SUM(p.amount) AS amount
+                      FROM invoices i2
+                      JOIN payments p ON p.invoice_id = i2.id
+                     WHERE i2.status <> 'cancelled'
+                     GROUP BY i2.sales_order_id
+              ) paid ON paid.sales_order_id = so.id
+              LEFT JOIN order_credit_totals cr ON cr.sales_order_id = so.id
+             WHERE so.status <> 'cancelled'
+               AND so.total_amount - COALESCE(paid.amount, 0)
+                                   - COALESCE(cr.credited, 0) > 0.01
+            UNION ALL
+            -- An invoice that belongs to no order: imported, or raised by
+            -- hand. Fixing the order-blind spot would otherwise have opened
+            -- an invoice-blind one, and this money is owed just the same.
+            SELECT i.customer_id, i.id, i.due_date,
+                   i.total_amount - GREATEST(
+                       COALESCE((SELECT SUM(p.amount) FROM payments p
+                                  WHERE p.invoice_id = i.id), 0),
+                       COALESCE(i.paid_amount, 0))
+              FROM invoices i
+             WHERE i.status <> 'cancelled'
+               -- Orphaned means the order does not EXIST. A cancelled
+               -- order's invoice follows the order.
+               AND (i.sales_order_id IS NULL
+                    OR NOT EXISTS (SELECT 1 FROM sales_orders so2
+                                    WHERE so2.id = i.sales_order_id))
+               AND i.total_amount - GREATEST(
+                       COALESCE((SELECT SUM(p.amount) FROM payments p
+                                  WHERE p.invoice_id = i.id), 0),
+                       COALESCE(i.paid_amount, 0)) > 0.01
+        )
         SELECT c.id AS customer_id, c.name, c.customer_code, c.phone,
-               COUNT(i.id) AS invoice_count,
-               SUM(i.total_amount - COALESCE(i.paid_amount, 0)) AS outstanding,
-               MIN(i.due_date::date) AS oldest_due,
-               -- ::date on every side. due_date is TIMESTAMPTZ in this
-               -- database, and date minus timestamptz yields an INTERVAL, not
-               -- a number of days -- which reached production as a 500
-               -- because the test schema declared the column DATE and the
-               -- subtraction therefore returned an integer there.
-               (CURRENT_DATE - MIN(i.due_date::date)) AS days_late
-          FROM invoices i
-          JOIN customers c ON c.id = i.customer_id
-         WHERE i.status IN ('pending', 'partial')
-           AND c.merged_into_id IS NULL
-           AND i.due_date IS NOT NULL
-           AND i.due_date::date < CURRENT_DATE
-           AND (i.total_amount - COALESCE(i.paid_amount, 0)) > 0
+               COUNT(o.id) AS invoice_count,
+               SUM(o.balance) AS outstanding,
+               MIN(o.due_date::date) AS oldest_due,
+               (CURRENT_DATE - MIN(o.due_date::date)) AS days_late
+          FROM o
+          JOIN customers c ON c.id = o.customer_id
+         WHERE c.merged_into_id IS NULL
+           AND o.due_date IS NOT NULL
+           AND o.due_date::date < CURRENT_DATE
          GROUP BY c.id, c.name, c.customer_code, c.phone
-    """))).mappings().all()
+        """))).mappings().all()
 
     out = []
     for r in rows:
@@ -167,13 +227,64 @@ async def _unpaid_invoices(session: AsyncSession) -> list[dict]:
         plural = "s" if r["invoice_count"] > 1 else ""
         out.append(_finding(
             type_="UNPAID_INVOICE", customer=r,
-            reason=(f"{r['invoice_count']} invoice{plural} overdue, oldest by "
+            reason=(f"{r['invoice_count']} order{plural} overdue, oldest by "
                     f"{late} days"),
             action="Payment reminder",
             value=r["outstanding"], due_days=late,
             detail={"outstanding": _money(r["outstanding"]),
                     "invoice_count": int(r["invoice_count"]),
                     "oldest_due": str(r["oldest_due"])}))
+    return out
+
+
+async def _previous_debts(session: AsyncSession) -> list[dict]:
+    """Debt carried over from before the ERP, still uncollected.
+
+    Without this a customer whose only debt was typed in rather than invoiced
+    here never appeared on the list to chase, however old or large it was.
+    The money is owed; which book it sits in is an accident of when the
+    company started using the software.
+
+    Balances come from `original_amount - paid_amount`, the same basis
+    `customer_debt` uses, so this list and the customer's printed statement
+    agree. NOT from the payment rows: a previous debt can be opened with
+    money already paid against it and no payment row to show for it.
+    `status` is ignored either way -- it is a stored flag nothing recomputes.
+    """
+    if not bool((await session.execute(
+            text("SELECT to_regclass('public.legacy_debts') IS NOT NULL")
+    )).scalar()):
+        return []
+
+    rows = (await session.execute(text("""
+        SELECT c.id AS customer_id, c.name, c.customer_code, c.phone,
+               COUNT(ld.id) AS debt_count,
+               SUM(GREATEST(ld.original_amount - ld.paid_amount, 0))
+                   AS outstanding,
+               MIN(ld.debt_date::date) AS oldest_debt,
+               (CURRENT_DATE - MIN(ld.debt_date::date)) AS days_old
+          FROM legacy_debts ld
+          JOIN customers c ON c.id = ld.customer_id
+         WHERE c.merged_into_id IS NULL
+           AND ld.status <> 'cancelled'
+         GROUP BY c.id, c.name, c.customer_code, c.phone
+        HAVING SUM(GREATEST(ld.original_amount - ld.paid_amount, 0)) > 0.01
+    """))).mappings().all()
+
+    out = []
+    for r in rows:
+        age = int(r["days_old"] or 0)
+        plural = "s" if r["debt_count"] > 1 else ""
+        out.append(_finding(
+            type_="PREVIOUS_DEBT", customer=r,
+            reason=(f"{r['debt_count']} previous debt{plural} outstanding, "
+                    f"oldest from {age} days ago"),
+            action="Payment reminder",
+            value=r["outstanding"], due_days=age,
+            detail={"outstanding": _money(r["outstanding"]),
+                    "debt_count": int(r["debt_count"]),
+                    "oldest_debt": str(r["oldest_debt"]),
+                    "book": "previous"}))
     return out
 
 
@@ -443,6 +554,7 @@ async def queue(
     """
     groups = [
         await _unpaid_invoices(session),
+        await _previous_debts(session),
         await _open_quotations(session),
         await _reorder_and_dormant(session),
         await _cross_sell(session),

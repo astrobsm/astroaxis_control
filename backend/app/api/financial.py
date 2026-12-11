@@ -23,7 +23,7 @@ from reportlab.platypus import (
 import os
 
 from app.db import get_session
-from app.services.receivables import revenue_between, outstanding_receivables
+from app.services.receivables import revenue_between, receivables_breakdown
 from app.models import (
     SalesOrder, Product, RawMaterial, StockMovement,
     Staff, Attendance, ProductionOrder, Customer, Warehouse,
@@ -53,8 +53,15 @@ async def calculate_financial_metrics(session: AsyncSession) -> Dict[str, Any]:
     total_revenue = float(await revenue_between(session))
 
     # Outstanding is computed per invoice from what remains uncollected,
-    # not from a status flag.
-    outstanding_payments = float(await outstanding_receivables(session))
+    # not from a status flag -- and it now includes PREVIOUS DEBTS, money
+    # carried over from before the ERP and typed in rather than invoiced
+    # here. It is owed either way, so it belongs in receivables and in
+    # total assets. The two books stay visible separately because only one
+    # of them has an invoice behind it.
+    _ar = await receivables_breakdown(session)
+    outstanding_payments = float(_ar["total"])
+    outstanding_invoiced = float(_ar["invoiced"])
+    outstanding_previous = float(_ar["previous"])
     
     # Order counts
     total_orders_result = await session.execute(select(func.count(SalesOrder.id)))
@@ -251,6 +258,8 @@ async def calculate_financial_metrics(session: AsyncSession) -> Dict[str, Any]:
         # Revenue Metrics
         'total_revenue': total_revenue,
         'outstanding_payments': outstanding_payments,
+        'outstanding_invoiced': outstanding_invoiced,
+        'outstanding_previous': outstanding_previous,
         'paid_orders_count': paid_orders_count,
         'unpaid_orders_count': unpaid_orders_count,
         'revenue_by_month': list(reversed(revenue_by_month)),
@@ -404,6 +413,8 @@ async def export_financial_report(
             ['Metric', 'Value'],
             ['Total Revenue (Paid)', f"₦{metrics['total_revenue']:,.2f}"],
             ['Outstanding Payments', f"₦{metrics['outstanding_payments']:,.2f}"],
+            ['   of which invoiced here', f"₦{metrics['outstanding_invoiced']:,.2f}"],
+            ['   of which previous debt', f"₦{metrics['outstanding_previous']:,.2f}"],
             ['Total Assets', f"₦{metrics['total_assets']:,.2f}"],
             ['Total Liabilities', f"₦{metrics['total_liabilities']:,.2f}"],
             ['Net Worth', f"₦{metrics['net_worth']:,.2f}"],
@@ -437,6 +448,8 @@ async def export_financial_report(
             ['Paid Sales Orders', f"{metrics['paid_sales']}"],
             ['Total Revenue Collected', f"₦{metrics['total_revenue']:,.2f}"],
             ['Outstanding Payments', f"₦{metrics['outstanding_payments']:,.2f}"],
+            ['   of which invoiced here', f"₦{metrics['outstanding_invoiced']:,.2f}"],
+            ['   of which previous debt', f"₦{metrics['outstanding_previous']:,.2f}"],
         ]
         
         revenue_table = Table(revenue_data, colWidths=[3.5*inch, 2.5*inch])

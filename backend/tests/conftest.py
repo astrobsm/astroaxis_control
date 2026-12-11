@@ -198,7 +198,53 @@ def reconcile_orm_columns(sync_conn) -> list[str]:
         if table.name not in existing_tables:
             continue  # create_all will make it, correctly and in full
 
-        present = {c["name"] for c in inspector.get_columns(table.name)}
+        cols = {c["name"]: c for c in inspector.get_columns(table.name)}
+        present = set(cols)
+
+        # DRIFTED TYPES, not just missing columns.
+        #
+        # `invoices.due_date` is TIMESTAMPTZ in the ORM, and two modules
+        # declared it DATE. Nothing complained until a statement bound ONE
+        # parameter to two date columns of which only one had drifted:
+        #
+        #     INSERT INTO invoices (..., invoice_date, due_date, ...)
+        #     VALUES (..., :d, :d, ...)
+        #
+        # Postgres then refused to prepare it at all --
+        # "AmbiguousParameterError: inconsistent types deduced for
+        # parameter $5 ... timestamp with time zone versus date" -- and
+        # the whole debt module failed, four tests plus four teardown
+        # errors, depending purely on which module had last recreated
+        # `invoices`. A missing column at least names itself in the error.
+        #
+        # Only date/time widening is repaired, and only in a test
+        # database. DATE -> TIMESTAMPTZ keeps every value it holds
+        # (midnight in the session's zone). Anything else -- a numeric
+        # that should be text, a narrower varchar -- is left alone: those
+        # cannot be changed without possibly losing data, and a test that
+        # needs one should say so itself.
+        for column in table.columns:
+            have = cols.get(column.name)
+            if have is None:
+                continue
+            want = column.type.compile(dialect=sync_conn.dialect).upper()
+            got = str(have["type"]).upper()
+            if got == want:
+                continue
+            widen = (got.startswith("DATE") and "TIMESTAMP" in want) or (
+                got.startswith("TIMESTAMP WITHOUT") and "WITH TIME ZONE" in want)
+            if not widen:
+                continue
+            try:
+                sync_conn.exec_driver_sql(
+                    f'ALTER TABLE "{table.name}" '
+                    f'ALTER COLUMN "{column.name}" TYPE {want}')
+                added.append(f"{table.name}.{column.name} ({got} -> {want})")
+            except Exception:
+                # A view or a dependent default can block the cast. The
+                # tests that need the wider type will say so themselves.
+                pass
+
         for column in table.columns:
             if column.name in present:
                 continue
@@ -236,3 +282,48 @@ async def ensure_orm_schema(engine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(reconcile_orm_columns)
+
+
+# ---------------------------------------------------------------------------
+# Put the shared tables back between modules
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module", autouse=True)
+def _reconcile_shared_tables():
+    """Restore any ORM column a previous module's DDL dropped.
+
+    `reconcile_orm_columns` above was written for this exact problem and
+    then only ever called by `ensure_orm_schema`, which the ORM tests use
+    and the two dozen hand-built-schema modules do not. So the repair
+    existed and never ran where the damage was done.
+
+    What the damage looked like: `test_portal` and friends DROP and
+    recreate `payments`, `invoices` and `sales_orders`, each declaring
+    only the columns that module needs. Every module collected AFTER one
+    of those inherited the stunted table. The debt and reconciliation
+    tests then failed with "column recorded_by_id does not exist" or
+    "column i.invoice_date does not exist" -- and passed in isolation,
+    which is the worst kind of failure because it reads as flakiness
+    rather than as the ordering bug it is.
+
+    Runs once per module, before its tests, so each module starts from a
+    complete set of tables whatever the last one left behind. It cannot
+    help a module whose OWN DDL is short -- that is the module's business
+    and is fixed in the module -- and it creates nothing: a table that is
+    not there is left alone.
+    """
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        yield
+        return
+    try:
+        from sqlalchemy import create_engine
+        eng = create_engine(url.replace("+asyncpg", ""), future=True)
+        with eng.begin() as conn:
+            reconcile_orm_columns(conn)
+        eng.dispose()
+    except Exception:
+        # A repair that cannot run must not stop the suite: the tests that
+        # needed it will fail on their own terms, and say what is missing.
+        pass
+    yield

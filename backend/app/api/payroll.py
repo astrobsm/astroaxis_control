@@ -43,6 +43,11 @@ class ConfirmIn(BaseModel):
     notes: Optional[str] = None
 
 
+class CancelIn(BaseModel):
+    cancelled_by: str = Field(..., min_length=1)
+    reason: str = Field(..., min_length=10)
+
+
 class BandIn(BaseModel):
     sequence: int
     lower_bound: float
@@ -262,6 +267,7 @@ async def create_run(
             "rate_config": result["rate_config"],
             "staff_paid": result["staff_paid"],
             "staff_skipped": result["staff_skipped"],
+            "already_paid": result.get("already_paid", []),
             "gross_total": float(result["gross_total"]),
             "deductions_total": float(result["deductions_total"]),
             "net_total": float(result["net_total"]),
@@ -299,6 +305,98 @@ async def approve_run(
         raise
 
 
+@router.post('/runs/{run_id}/cancel')
+async def cancel_run(
+    run_id: UUID,
+    body: CancelIn,
+    session: AsyncSession = Depends(get_session),
+    _admin: User = Depends(require_admin),
+):
+    """Void a run so its period can be processed again.
+
+    'CANCELLED' appeared in several queries and nothing in the system ever
+    set it, so the advice to "cancel it before creating another" could not be
+    followed. A run that has already paid somebody cannot be cancelled: the
+    money has gone, and the correction for that is another payment, not an
+    erasure of the record.
+    """
+    run = (await session.execute(
+        text("""SELECT run_number, status FROM payroll_runs WHERE id = :i"""),
+        {"i": str(run_id)})).first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Payroll run not found.")
+    if run.status == 'CANCELLED':
+        raise HTTPException(status_code=409,
+                            detail=f"{run.run_number} is already cancelled.")
+
+    paid = (await session.execute(
+        text("""SELECT COUNT(*) FROM payslips
+                 WHERE run_id = :i AND paid_at IS NOT NULL"""),
+        {"i": str(run_id)})).scalar() or 0
+    if paid:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"{paid} payslip(s) on {run.run_number} have already been "
+                    f"paid. Money that has left the account cannot be "
+                    f"cancelled away -- correct it with a further payment."))
+
+    await session.execute(
+        text("""UPDATE payroll_runs
+                   SET status = 'CANCELLED', cancelled_at = NOW(),
+                       cancelled_by = :by, cancellation_reason = :why
+                 WHERE id = :i"""),
+        {"by": body.cancelled_by, "why": body.reason.strip(), "i": str(run_id)})
+    # Voiding the payslips is what actually releases the period: the unique
+    # index that stops a second payment ignores void rows.
+    await session.execute(
+        text("UPDATE payslips SET is_void = TRUE WHERE run_id = :i"),
+        {"i": str(run_id)})
+    await session.commit()
+    return {"success": True,
+            "message": f"{run.run_number} cancelled. Its period is free again."}
+
+
+@router.post('/runs/auto-current-month')
+async def auto_current_month(
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(require_admin),
+):
+    """Calculate this month's payroll, first day to last.
+
+    Idempotent by construction rather than by a flag: anybody already holding
+    a payslip for the month is skipped, so calling this twice adds nobody
+    twice and calling it late in the month picks up whoever has since become
+    payable. That is also why it is safe for the scheduler to call.
+    """
+    from app.services.payroll_run import month_bounds
+    start, end = month_bounds()
+    try:
+        result = await create_payroll_run(
+            session, period_start=start, period_end=end,
+            staff_ids=None, bonuses={}, created_by=current_user.id)
+        await session.commit()
+    except HTTPException as e:
+        await session.rollback()
+        # Nothing left to do is a normal outcome here, not a failure.
+        if e.status_code == 409:
+            return {"success": True, "nothing_to_do": True,
+                    "period_start": str(start), "period_end": str(end),
+                    "detail": e.detail}
+        raise
+    return {
+        "success": True,
+        "run_id": str(result["run_id"]),
+        "run_number": result["run_number"],
+        "period_start": str(start), "period_end": str(end),
+        "staff_paid": result["staff_paid"],
+        "staff_skipped": result["staff_skipped"],
+        "already_paid": result.get("already_paid", []),
+        "net_total": float(result["net_total"]),
+        "status": "DRAFT",
+        "next_step": "Review the payslips, then approve to post to the ledger.",
+    }
+
+
 @router.get('/runs')
 async def list_runs(
     session: AsyncSession = Depends(get_session),
@@ -308,7 +406,9 @@ async def list_runs(
         SELECT r.id, r.run_number, r.period_start, r.period_end, r.status,
                r.gross_total, r.deductions_total, r.net_total,
                r.employer_cost_total, r.approved_by, r.approved_at,
-               COUNT(p.id) AS payslip_count
+               r.cancelled_by, r.cancellation_reason,
+               COUNT(p.id) AS payslip_count,
+               COUNT(p.id) FILTER (WHERE p.paid_at IS NOT NULL) AS paid_count
           FROM payroll_runs r
           LEFT JOIN payslips p ON p.run_id = r.id
          GROUP BY r.id
@@ -323,7 +423,13 @@ async def list_runs(
          "employer_cost_total": float(r.employer_cost_total or 0),
          "approved_by": r.approved_by,
          "approved_at": r.approved_at.isoformat() if r.approved_at else None,
-         "payslip_count": r.payslip_count}
+         "cancelled_by": r.cancelled_by,
+         "cancellation_reason": r.cancellation_reason,
+         "payslip_count": r.payslip_count,
+         "paid_count": r.paid_count,
+         # Derived, so it cannot disagree with the payslips underneath it.
+         "fully_paid": (r.payslip_count > 0
+                        and r.paid_count == r.payslip_count)}
         for r in rows
     ]
 
@@ -337,6 +443,7 @@ async def list_payslips(
     """Payslips for a run, each with its full component breakdown."""
     slips = (await session.execute(text("""
         SELECT p.id, p.payslip_number, p.staff_id, p.basic_salary,
+               p.paid_at,
                p.gross_pay, p.taxable_income, p.total_deductions, p.net_pay,
                p.employer_contributions, p.regular_hours, p.overtime_hours,
                s.employee_id, s.first_name, s.last_name
@@ -355,6 +462,9 @@ async def list_payslips(
             "payslip_number": sl.payslip_number,
             "staff": {"employee_id": sl.employee_id,
                       "name": f"{sl.first_name} {sl.last_name}"},
+            # Whether this person has actually been paid, so the screen can
+            # separate "calculated" from "money gone".
+            "paid_at": sl.paid_at.isoformat() if sl.paid_at else None,
             "basic_salary": float(sl.basic_salary or 0),
             "gross_pay": float(sl.gross_pay),
             "taxable_income": float(sl.taxable_income or 0),

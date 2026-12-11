@@ -32,10 +32,11 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+from _migrations import apply_migration            # noqa: E402
 from app.services import idcards as svc
 
 TEST_DB = os.getenv("TEST_DATABASE_URL")
@@ -68,40 +69,26 @@ ALTER TABLE staff ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
 MIGRATION = "b1023456789a_staff_id_cards.py"
 
 
-def _apply(conn, name):
-    import importlib.util
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / name
-    spec = importlib.util.spec_from_file_location(
-        f"mig_{uuid.uuid4().hex[:6]}", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    ctx = MigrationContext.configure(conn)
-    with Operations.context(ctx):
-        mod.upgrade()
-
-
 @pytest_asyncio.fixture
 async def db(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", REAL_SECRET)
 
-    seng = create_engine(TEST_DB.replace("+asyncpg", ""), future=True)
-    with seng.connect() as c:
-        c.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
+    # Everything, including the migration, runs over the ASYNC engine via
+    # run_sync. Building a second, synchronous engine here needed psycopg or
+    # psycopg2 installed as well as asyncpg -- a dependency the application
+    # does not have, so the whole file errored out on a clean machine with
+    # "No module named 'psycopg'" and no DB test ever ran.
+    eng = create_async_engine(TEST_DB, future=True)
+    async with eng.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
         for stmt in SCHEMA.split(";"):
             if stmt.strip():
-                c.execute(text(stmt))
-        c.commit()
+                await conn.execute(text(stmt))
         # Twice, deliberately. A migration that is not safe to re-run is a
         # migration that fails the second time somebody deploys.
-        _apply(c, MIGRATION)
-        c.commit()
-        _apply(c, MIGRATION)
-        c.commit()
-    seng.dispose()
+        await conn.run_sync(lambda c: apply_migration(c, MIGRATION))
+        await conn.run_sync(lambda c: apply_migration(c, MIGRATION))
 
-    eng = create_async_engine(TEST_DB, future=True)
     maker = sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
     async with maker() as session:
         await _clear(session)
@@ -111,12 +98,21 @@ async def db(monkeypatch):
 
 
 async def _clear(session):
+    # The verify log is append-only, enforced by a trigger that refuses
+    # UPDATE as well as DELETE. staff_id_card_verify_log.card_id is
+    # ON DELETE SET NULL, so deleting a card that has ever been scanned
+    # makes Postgres try to UPDATE the log, and the trigger refuses -- the
+    # card delete below then fails with "append-only: UPDATE is not allowed".
+    # So the log rows go first, and they are matched on exactly the same
+    # criterion the cards are (employee_id), not on staff_no: a card issued
+    # under the default prefix has no -TST- in its number, its log row
+    # survived the old cleanup, and every test after the first one errored.
     await session.execute(text(
         "ALTER TABLE staff_id_card_verify_log DISABLE TRIGGER USER"))
     await session.execute(text(
         "DELETE FROM staff_id_card_verify_log WHERE card_id IN "
-        "(SELECT id FROM staff_id_cards WHERE staff_no LIKE :m)"),
-        {"m": "%-TST-%"})
+        "(SELECT c.id FROM staff_id_cards c JOIN staff s ON s.id = c.staff_id"
+        "  WHERE s.employee_id LIKE :m)"), {"m": MARK + "%"})
     await session.execute(text(
         "DELETE FROM staff_id_card_verify_log WHERE result = 'not_found'"))
     await session.execute(text(
