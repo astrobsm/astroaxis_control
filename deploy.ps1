@@ -286,6 +286,10 @@ $backendFiles = @(
     # stores nothing.
     'backend/app/services/customer_timeline.py',
     'backend/app/api/customer_timeline.py',
+    # Receivables now span two books: invoices raised here and debts
+    # carried over from before the ERP. Both of these read the total.
+    'backend/app/api/financial.py',
+    'backend/app/api/payment_tracking.py',
 
     'backend/alembic/versions/v1023456789u_payments.py',
 
@@ -348,6 +352,112 @@ $backendFiles = @(
     'backend/app/services/consumption_analytics.py',
     'backend/app/services/consumption_reports.py',
     'backend/app/api/consumption_analytics.py',
+
+    # A return settles against what the customer owes; it is not a refund.
+    'backend/alembic/versions/j2023456789i_return_settlement.py',
+    'backend/app/services/returns_settlement.py',
+    'backend/app/api/returns_settlement.py',
+
+    # Batch, made-on and expiry travel to the invoice and are read back off
+    # the cartons before goods leave.
+    'backend/alembic/versions/k2023456789j_batch_traceability.py',
+    'backend/app/services/receivables.py',
+
+    # Salaried staff, the January rise, one payment per person per month,
+    # and leaving the company as a recorded event.
+    'backend/alembic/versions/l2023456789k_payroll_automation.py',
+    'backend/alembic/versions/m2023456789l_staff_offboarding.py',
+    'backend/app/services/payroll.py',
+    'backend/app/services/payroll_run.py',
+    'backend/app/api/payroll.py',
+    'backend/app/services/staff_offboarding.py',
+    'backend/app/api/staff_offboarding.py',
+
+    # VAT treatment: zero-rated medical products, and the input VAT that
+    # makes recoverable.
+    'backend/alembic/versions/n2023456789m_vat_treatment.py',
+    'backend/app/services/vat.py',
+    'backend/app/api/vat.py',
+
+    # What the quality system must hold, against what it holds.
+    'backend/alembic/versions/o2023456789n_qms_requirements.py',
+    'backend/app/services/qms_catalogue.py',
+    'backend/app/services/qms.py',
+    'backend/app/api/qms.py',
+    # Clinical product information for the field.
+    'backend/alembic/versions/p2023456789o_clinical_dossiers.py',
+    'backend/app/services/clinical_content.py',
+    'backend/app/services/clinical.py',
+    'backend/app/api/clinical.py',
+    # A receipt follows a recorded payment; it never stands in for one.
+    'backend/alembic/versions/q2023456789p_receipt_payments.py',
+    'backend/app/services/payment_reconciliation.py',
+    # Who registered a customer, and who raised an order. Both were
+    # authenticated all along and neither was written down.
+    'backend/alembic/versions/r2023456789q_customer_created_by.py',
+    # (backend/app/api/sales.py already listed above)
+    # Who did it, where they were, and when -- for every write in the
+    # app. The trigger lives in the migration; the middleware stamps
+    # the actor onto the connection the write will run on.
+    'backend/alembic/versions/s2023456789r_audit_trail.py',
+    'backend/app/services/audit.py',
+    'backend/app/middleware_audit.py',
+    'backend/app/api/audit.py',
+    # A merged customer must not come back on any list, or be pickable
+    # for a new order through the public portal.
+    'backend/app/api/public_orders.py',
+    # Look for a duplicate at the moment of entry, and ask how much was
+    # paid before marking an order paid.
+    'backend/alembic/versions/t2023456789s_duplicate_ack.py',
+    # The recorder's identity, not just the name they had that day.
+    'backend/alembic/versions/u2023456789t_recorder_identity.py',
+    # Order -> assembled -> handed over (two staff codes) ->
+    # delivered (the customer's own QR or PIN). Who, when and where
+    # on every step.
+    'backend/alembic/versions/v2023456789u_dispatch_chain.py',
+    'backend/app/services/fulfilment.py',
+    'backend/app/api/fulfilment.py',
+
+    # Tasks the admin hands out, requests staff send up, and the
+    # append-only log of what was said and shown about each.
+    'backend/alembic/versions/w2023456789v_tasks_and_requests.py',
+    'backend/app/services/work.py',
+    'backend/app/api/work.py',
+    'backend/alembic/versions/x2023456789w_work_geo_and_performance.py',
+
+    # The six digits a member of staff uses to authorise a
+    # transaction. The staff code says who; this says they agree.
+    'backend/alembic/versions/y2023456789x_transaction_pin.py',
+    'backend/app/services/transaction_pin.py',
+    'backend/app/services/sealed.py',
+
+    # The customer's delivery code, minted when the order is created
+    # and readable only by the admin and the order's creator.
+    'backend/alembic/versions/z2023456789y_customer_code_at_order.py',
+    'backend/app/services/customer_merge.py',
+    'backend/app/schemas.py',
+    'backend/app/db.py',
+    'backend/app/api/payment_reconciliation.py',
+    'backend/app/services/qms_drafts_qa.py',
+    'backend/app/services/qms_drafts_qa_b.py',
+    'backend/app/services/qms_validate.py',
+
+    # Staff ID cards. The recruitment migration is the ID-card
+    # migration's down_revision, so it must travel too or `alembic
+    # upgrade head` cannot resolve the chain. It only creates tables --
+    # no route or service on the droplet reads them yet.
+    'backend/alembic/versions/a7023456789z_recruitment.py',
+    'backend/alembic/versions/b1023456789a_staff_id_cards.py',
+    'backend/app/services/idcards.py',
+    'backend/app/services/idcard_pdf.py',
+    'backend/app/api/idcards.py',
+    # The public verify page's only endpoint. The token in the URL IS the
+    # credential; this router must never gain an admin route.
+    'backend/app/api/verify_staff.py',
+    # Drawn onto every card by reportlab. JPEG on purpose -- reportlab
+    # embeds JPEG with no imaging library, so the image needs no Pillow.
+    'backend/app/static/idcard-logo.jpg',
+    'backend/app/static/idcard-signature.jpg',
 
     'backend/requirements.txt'
 )
@@ -436,13 +546,63 @@ if (-not $BackendOnly -and -not $SkipBuild) {
 # 4. Upload backend
 # ---------------------------------------------------------------------------
 Step 4 "Uploading backend files..."
+# ONE CONNECTION, NOT ONE PER FILE.
+# This used to scp each file separately -- around 180 SSH handshakes into a
+# 1 GB droplet. It failed mid-run with "Connection closed" and left the
+# backend half-updated: some files new, some old, migrations not yet run.
+# A half-deployed app is worse than one that did not deploy, so the files
+# now go up as a single tarball and are unpacked in one step.
+# The explicit $backendFiles list is still the source of truth -- nothing
+# is swept up that is not named there.
+$missing = @()
 foreach ($rel in $backendFiles) {
-    $localPath = Join-Path $root ($rel -replace '/', '\')
-    if (-not (Test-Path $localPath)) { Fail "missing locally: $rel"; exit 1 }
-    scp @sshOpts -q $localPath "${target}:$remote/$rel"
-    if ($LASTEXITCODE -ne 0) { Fail "upload failed: $rel"; exit 1 }
-    Ok $rel
+    if (-not (Test-Path (Join-Path $root $rel))) { $missing += $rel }
 }
+if ($missing.Count -gt 0) {
+    Fail ("missing locally: " + ($missing -join ', '))
+    exit 1
+}
+
+$payload = Join-Path $stage 'backend-files'
+if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
+New-Item -ItemType Directory -Path $payload -Force | Out-Null
+foreach ($rel in $backendFiles) {
+    $dst = Join-Path $payload $rel
+    $dstDir = Split-Path $dst -Parent
+    if (-not (Test-Path $dstDir)) {
+        New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+    }
+    Copy-Item (Join-Path $root $rel) $dst -Force
+}
+
+$btar = Join-Path $stage 'backend-files.tar.gz'
+if (Test-Path $btar) { Remove-Item $btar -Force }
+Push-Location $payload
+tar -czf $btar .
+Pop-Location
+if (-not (Test-Path $btar)) { Fail "could not package backend files"; exit 1 }
+Ok ("{0} files, {1} KB" -f $backendFiles.Count, [math]::Round((Get-Item $btar).Length / 1KB, 1))
+
+scp @sshOpts -q $btar "${target}:/root/backend-files.tar.gz"
+if ($LASTEXITCODE -ne 0) { Fail "backend upload failed"; exit 1 }
+
+# Verified before anything restarts, so a torn transfer is caught by tar
+# rather than by the app failing to import halfway through a migration.
+$unpack = @'
+set -e
+cd /root/astroaxis_control
+tar -tzf /root/backend-files.tar.gz >/dev/null
+tar -xzf /root/backend-files.tar.gz -C /root/astroaxis_control
+rm -f /root/backend-files.tar.gz
+echo "unpacked"
+'@
+$up = Join-Path $stage 'unpack.sh'
+WriteRemoteScript $unpack $up
+scp @sshOpts -q $up "${target}:/root/deploy-unpack.sh"
+if ($LASTEXITCODE -ne 0) { Fail "could not send unpack script"; exit 1 }
+ssh @sshRun $target 'bash /root/deploy-unpack.sh; rm -f /root/deploy-unpack.sh'
+if ($LASTEXITCODE -ne 0) { Fail "backend unpack failed"; exit 1 }
+Ok "backend files in place"
 
 # ---------------------------------------------------------------------------
 # 5. Upload frontend
@@ -479,6 +639,21 @@ compose() { if command -v docker-compose >/dev/null 2>&1; then docker-compose "`
 
 probe() { curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1:8004/api/health || echo 000; }
 
+# The app bootstraps a number of schemas before it serves, and on this droplet
+# (one core, 961MB) that takes well over a minute. Probing once after a fixed
+# sleep reported a perfectly healthy deploy as a failure twice -- which is
+# worse than useless, because a REAL failure looks identical and gets waved
+# away. So wait for readiness rather than guessing how long it takes.
+wait_ready() {
+  i=0; c=000
+  while [ `$i -lt `$1 ]; do
+    c=`$(probe)
+    [ "`$c" = "200" ] && { echo "`$c"; return 0; }
+    i=`$((i+1)); sleep 3
+  done
+  echo "`$c"
+}
+
 if [ "$doFrontend" = "true" ]; then
   ts=`$(date +%Y%m%d_%H%M%S)
   if [ -d frontend/build ]; then mv frontend/build "frontend/build.backup.`$ts"; fi
@@ -495,10 +670,14 @@ compose exec -T backend alembic upgrade head 2>&1 | grep -Ev '^INFO' || true
 compose exec -T backend alembic current 2>&1 | tail -1
 
 echo "--- restart ---"
-compose restart backend
-sleep 12
-code=`$(probe)
-echo "after restart: HTTP `$code"
+# stderr folded into stdout ON THE DROPLET. docker-compose announces
+# "Restarting astroaxis_backend ..." on stderr, and Windows PowerShell 5.1
+# turns a native command's stderr into an error record -- which reported
+# this deploy as FAILED twice while every migration and the restart had in
+# fact succeeded. A deploy that cries wolf is a deploy nobody reads.
+compose restart backend 2>&1
+code=`$(wait_ready 40)
+echo "after restart: HTTP `$code (waited up to 120s)"
 
 # docker-compose 1.29.2 cannot RECREATE a container against a modern engine
 # (KeyError 'ContainerConfig'), and a plain restart can leave the published
@@ -507,11 +686,10 @@ echo "after restart: HTTP `$code"
 # container to migrate volumes from.
 if [ "`$code" != "200" ]; then
   echo "not reachable on the host -- recreating the container"
-  compose rm -sf backend
-  compose up -d backend
-  sleep 18
-  code=`$(probe)
-  echo "after recreate: HTTP `$code"
+  compose rm -sf backend 2>&1
+  compose up -d backend 2>&1
+  code=`$(wait_ready 60)
+  echo "after recreate: HTTP `$code (waited up to 180s)"
 fi
 
 if [ "`$code" != "200" ]; then

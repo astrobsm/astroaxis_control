@@ -1,6 +1,16 @@
-﻿import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect, Suspense } from 'react';
 import Login from './Login';
-import AppMain from './AppMain';
+
+// AppMain is the whole ERP in one module. Loading it lazily keeps it out of
+// the entry chunk, which is what the public pages below actually need: a
+// guard scanning a staff card, or a customer opening a delivery link, is on
+// a phone with one bar and should not download the back office to read one
+// screen. Everything after the auth gate waits on the same Suspense
+// boundary, so a signed-in user sees it exactly once, at sign-in.
+const AppMain = React.lazy(() => import('./AppMain'));
+// Same reasoning, more so: the verify page is reached from a QR code by
+// somebody who has never used this system.
+const VerifyStaff = React.lazy(() => import('./VerifyStaff'));
 import Settings from './Settings';
 import NotificationSettings from './NotificationSettings';
 import WifiLogin from './WifiLogin';
@@ -8,6 +18,8 @@ import DistributorOrderPage from './DistributorOrderPage';
 import DistributorRegistrationPage from './DistributorRegistrationPage';
 import MeetingGuestPage from './MeetingGuestPage';
 import FieldPortal from './FieldPortal';
+import DeliveryCode from './DeliveryCode';
+import SetTransactionPin from './SetTransactionPin';
 import API_BASE_URL from './config';
 import { isPushSupported, getNotificationPermission, subscribeToPush } from './utils/pushNotifications';
 import './styles.css';
@@ -16,6 +28,10 @@ import { authedFetch } from './utils/api';
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
+  // Deferring the PIN prompt lasts for THIS sign-in only. Somebody who
+  // never sets one cannot release goods, and finding that out at the
+  // loading bay is worse than being asked again tomorrow.
+  const [pinDeferred, setPinDeferred] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showNotificationSettings, setShowNotificationSettings] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState(null);
@@ -181,6 +197,17 @@ function App() {
     setShowSettings(false);
   };
 
+  // The customer's delivery code -- /d/<token>. Before the auth gate, and
+  // this is the one that matters most: it goes to a customer standing at
+  // their own door who has never signed in to anything. A login screen here
+  // made the QR code unreachable, so the four digits in the same WhatsApp
+  // message were the only part that ever worked.
+  if (typeof window !== 'undefined'
+      && window.location.pathname.startsWith('/d/')) {
+    const deliveryToken = window.location.pathname.slice('/d/'.length);
+    if (deliveryToken) return <DeliveryCode token={deliveryToken} />;
+  }
+
   // Distributor ordering link — /order/<token>. Rendered before the auth gate
   // because the token in the URL IS the credential; a distributor has no
   // account here and must never be shown a login screen.
@@ -216,6 +243,23 @@ function App() {
   if (typeof window !== 'undefined'
       && window.location.pathname.startsWith('/field')) {
     return <FieldPortal path={window.location.pathname} />;
+  }
+
+  // Verifying a staff ID card -- /verify-staff/<token>. Before the auth
+  // gate, and the person opening it is the furthest outside this company
+  // of anybody the app serves: a hospital storekeeper or a security guard
+  // with a phone pointed at the QR on the back of somebody's card. It
+  // shows one word, a face and four fields, and nothing else in the ERP.
+  if (typeof window !== 'undefined'
+      && window.location.pathname.startsWith('/verify-staff/')) {
+    const cardToken = window.location.pathname.slice('/verify-staff/'.length);
+    if (cardToken) {
+      return (
+        <Suspense fallback={<div style={{ padding: 32, fontFamily: 'sans-serif', color: '#475569' }}>Checking this card...</div>}>
+          <VerifyStaff token={decodeURIComponent(cardToken)} />
+        </Suspense>
+      );
+    }
   }
 
   // Captive portal route — render the Wi-Fi login page regardless of app auth.
@@ -386,14 +430,40 @@ function App() {
         </div>
       )}
 
+      {/* The six digits that authorise a transaction. Asked for at every
+          sign-in until it is set, because the staff code on its own is
+          four digits everybody has watched this person type. */}
+      {currentUser?.transaction_pin?.applies
+        && (currentUser.transaction_pin.must_set
+            || currentUser.transaction_pin.must_change)
+        && !pinDeferred && (
+        <SetTransactionPin
+          state={currentUser.transaction_pin}
+          onDefer={currentUser.transaction_pin.must_change
+            ? undefined : () => setPinDeferred(true)}
+          onDone={() => {
+            const updated = {
+              ...currentUser,
+              transaction_pin: { applies: true, is_set: true,
+                                 must_set: false, must_change: false },
+            };
+            setCurrentUser(updated);
+            try { localStorage.setItem('user', JSON.stringify(updated)); }
+            catch (e) { /* a full quota must not break the sign-in */ }
+          }}
+        />
+      )}
+
       <div style={{ flex: 1, overflow: 'auto', padding: '24px' }}>
         {showSettings ? <Settings currentUser={currentUser} /> : (
-          <AppMain
-            currentUser={currentUser}
-            commUnread={commUnread}
-            markNoticesSeen={markNoticesSeen}
-            markMessagesSeen={markMessagesSeen}
-          />
+          <Suspense fallback={<div style={{ padding: '24px', color: '#475569' }}>Loading...</div>}>
+            <AppMain
+              currentUser={currentUser}
+              commUnread={commUnread}
+              markNoticesSeen={markNoticesSeen}
+              markMessagesSeen={markMessagesSeen}
+            />
+          </Suspense>
         )}
       </div>
 

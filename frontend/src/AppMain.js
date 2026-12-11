@@ -29,6 +29,23 @@ import ProductionOrders from './ProductionOrders';
 import CustodyDesk from './CustodyDesk';
 import ConsumablesDesk from './ConsumablesDesk';
 import EndOfDayDesk from './EndOfDayDesk';
+import ReturnTrail from './ReturnTrail';
+import PayrollRuns from './PayrollRuns';
+import StaffArchive from './StaffArchive';
+import IdCards from './IdCards';
+import { PhotoPrompt } from './PhotoCapture';
+import VatDesk from './VatDesk';
+import QmsReadiness from './QmsReadiness';
+import ClinicalDesk from './ClinicalDesk';
+import PaymentReconciliation from './PaymentReconciliation';
+import CustomerMerge from './CustomerMerge';
+import AuditTrail from './AuditTrail';
+import DispatchDesk from './DispatchDesk';
+import DeliveryConfirm from './DeliveryConfirm';
+import TaskDesk from './TaskDesk';
+import DuplicateCustomerDialog from './DuplicateCustomerDialog';
+import CustomerCodeDialog from './CustomerCodeDialog';
+import TakePaymentDialog from './TakePaymentDialog';
 import ConsumptionAnalytics from './ConsumptionAnalytics';
 import ProductionOrderPanel from './ProductionOrderPanel';
 import { HideStaffControl, HiddenBadge, HiddenStaffPanel, UserStaffLinks } from './StaffVisibility';
@@ -49,6 +66,12 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  const [loading, setLoading] = useState(false);
  const [notifications, setNotifications] = useState([]);
  const [sidebarVisible, setSidebarVisible] = useState(true); // sidebar toggle state
+
+ // Asking for a headshot. Once per session, never on a public page --
+ // App.js returns those before AppMain is reached -- and only when the
+ // login is actually tied to a staff record, because otherwise there is
+ // nowhere to keep the photograph.
+ const [needsPhoto, setNeedsPhoto] = useState(false);
 
  // Offline-first sync status
  const [offlineStatus, setOfflineStatus] = useState({ online: navigator.onLine, pendingCount: 0, lastFullSync: null, syncing: false });
@@ -253,6 +276,16 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  // Module Access Control state
  const [moduleAccessData, setModuleAccessData] = useState([]); // all users' module access for admin grid
  const [myModuleAccess, setMyModuleAccess] = useState(null); // current user's module access
+ // The customer's delivery code, offered to the two people who may
+ // see it: the admin and whoever created the order.
+ const [showCustomerCode, setShowCustomerCode] = useState(null);
+ // The modules the SERVER knows about. The grid used to carry its own copy
+ // of this list, which had drifted to 21 of the 65 the menu offers -- so
+ // Accounting, Profits, Wallet, Payroll and every screen added since could
+ // not be granted to anybody. Fetched, because the server is what actually
+ // enforces access: a checkbox for a key the server does not know would tick
+ // and do nothing.
+ const [allModules, setAllModules] = useState([]);
  // What the wallet module says this user may do. Approval authority is
  // granted per-user in the wallet's own tables rather than through a global
  // role, so the sidebar has to ask the server rather than read currentUser.role.
@@ -273,6 +306,20 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  const [transferLoading, setTransferLoading] = useState(false);
  const [transferError, setTransferError] = useState('');
 
+ // Which return's trail is open. The trail is also where a return is
+ // matched to the sale it came from and settled against the debt.
+ // Which order is being receipted. The dialog asks whether the customer
+ // has actually paid before any document is produced: full payment gets
+ // a receipt, a part payment or none gets an invoice showing the
+ // outstanding. A receipt handed over with no money behind it is how
+ // thirty orders became unexplainable.
+ // A customer being registered that looks like one already on the book.
+ // Held here until a person decides: use the existing record, or say
+ // why this is a different one.
+ const [dupeCheck, setDupeCheck] = useState(null);
+ const [dupeBusy, setDupeBusy] = useState(false);
+ const [receiptFor, setReceiptFor] = useState(null);
+ const [trailReturn, setTrailReturn] = useState(null);
  // Returned Products Module state
  const [returnsList, setReturnsList] = useState([]);
  const [returnsSummary, setReturnsSummary] = useState({ total_returns: 0, total_quantity_returned: 0, pending_refunds: 0, total_refund_amount: 0, today_returns: 0, condition_breakdown: {} });
@@ -419,6 +466,16 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  });
 
  // Helpers
+ useEffect(() => {
+  if (sessionStorage.getItem('headshotPromptDismissed') === '1') return;
+  let live = true;
+  authedFetch('/api/idcards/me')
+   .then((r) => (r.ok ? r.json() : null))
+   .then((d) => { if (live && d && d.linked && d.needs_photo) setNeedsPhoto(true); })
+   .catch(() => {});
+  return () => { live = false; };
+ }, []);
+
  const notify = (message, type = 'info') => {
  const id = Date.now();
  setNotifications((prev) => [...prev, { id, message, type }]);
@@ -426,6 +483,10 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  };
 
  const formatCurrency = (n) => `₦${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+ // Same, but a figure that is absent reads as absent. Used wherever a
+ // number means 'how much is owed': if the API stops sending it, the
+ // screen says so instead of reporting a clear account.
+ const currencyOrUnknown = (n) => (n === null || n === undefined || n === '' ? '—' : formatCurrency(n));
 
  const extractItems = async (res) => {
  if (!res.ok) {
@@ -516,6 +577,84 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  fetchAllData();
  fetchUpcomingBirthdays();
  }, []);
+
+ // The attention bell. The list is worked out live on the server from the
+ // data that holds the truth, so there is no stored count to read -- the
+ // only honest thing the bell can do is ask for it. Polled slowly and only
+ // while the tab is visible: these items change over a working day, not a
+ // second, and a poll every few seconds would be load for nothing.
+ const [attention, setAttention] = useState(null);
+ useEffect(() => {
+ let cancelled = false;
+ const load = async () => {
+ if (document.visibilityState !== 'visible') return;
+ try {
+ const r = await authedFetch('/api/inbox');
+ if (!r.ok) return;
+ const d = await r.json();
+ if (!cancelled) setAttention(d);
+ } catch (e) { /* a failed poll leaves the last known count showing */ }
+ };
+ load();
+ const t = setInterval(load, 120000);
+ const onShow = () => { if (document.visibilityState === 'visible') load(); };
+ document.addEventListener('visibilitychange', onShow);
+ return () => {
+ cancelled = true;
+ clearInterval(t);
+ document.removeEventListener('visibilitychange', onShow);
+ };
+ }, []);
+
+ // Tasks waiting on this person, and -- for whoever runs the place -- the
+ // requests nobody has been assigned yet. This is what "I will see it on my
+ // dashboard" means in practice: a request raised at the bench shows as a
+ // number on the menu from whatever screen you are on, without opening
+ // anything. The server decides which counts you get; the unassigned queue
+ // is not sent to a bench hand.
+ const [workWaiting, setWorkWaiting] = useState({ mine_open: 0, mine_overdue: 0, unassigned: 0, my_requests: 0 });
+ useEffect(() => {
+ let cancelled = false;
+ const load = async () => {
+ if (document.visibilityState !== 'visible') return;
+ try {
+ const r = await authedFetch('/api/work/summary');
+ if (!r.ok) return;
+ const d = await r.json();
+ if (!cancelled) setWorkWaiting({ mine_open: 0, mine_overdue: 0, unassigned: 0, my_requests: 0, ...d });
+ } catch (e) { /* a failed poll leaves the last known count showing */ }
+ };
+ load();
+ const t = setInterval(load, 120000);
+ const onShow = () => { if (document.visibilityState === 'visible') load(); };
+ document.addEventListener('visibilitychange', onShow);
+ return () => {
+ cancelled = true;
+ clearInterval(t);
+ document.removeEventListener('visibilitychange', onShow);
+ };
+ }, []);
+
+ const attnCounts = attention?.counts || {};
+ const attnTotal = attention?.total || 0;
+ // Colour says how bad the worst item is, not how many there are. Red for a
+ // critical item, amber for a high one, grey for anything else.
+ const attnClass = attnCounts.CRITICAL ? '' : (attnCounts.HIGH ? ' is-high' : ' is-low');
+ // An incomplete list is marked even when it counts nothing, because a zero
+ // that is really "nobody knows" is the one number worth not trusting.
+ const attnBadge = attnTotal > 0
+ ? (attnTotal > 99 ? '99+' : String(attnTotal))
+ : (attention?.incomplete ? '!' : null);
+ const attnTitle = attention === null
+ ? 'Checking what needs attention\u2026'
+ : (attnTotal === 0 && !attention?.incomplete
+ ? 'Nothing needs attention'
+ : [
+ attnTotal > 0 ? `${attnTotal} item${attnTotal === 1 ? '' : 's'} need attention` : null,
+ attnCounts.CRITICAL ? `${attnCounts.CRITICAL} critical` : null,
+ attnCounts.HIGH ? `${attnCounts.HIGH} high` : null,
+ attention?.incomplete ? 'part of this list could not be worked out' : null,
+ ].filter(Boolean).join(' \u2014 '));
 
  // Wallet capabilities, for the sidebar. A failure here must leave the rest
  // of the app alone: the wallet menu simply stays at its default visibility.
@@ -843,21 +982,26 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
 
  // Fetch module access for current user on mount
  useEffect(() => {
- if (currentUser && currentUser.id) {
- // Use module_access from login response if available
- if (currentUser.module_access) {
- setMyModuleAccess(currentUser.module_access);
- } else {
- authedFetch(`/api/auth/modules/access/${currentUser.id}`)
- .then(r => r.json())
- .then(d => setMyModuleAccess(d.modules || null))
- .catch(() => {});
- }
- }
+ if (!currentUser || !currentUser.id) return;
+ // The login response is a STARTING POINT, not the answer. It is a
+ // snapshot taken when the session began, so an access change made while
+ // somebody is signed in was invisible to them until they happened to sign
+ // in again -- and nothing said so. Seed from it to avoid the menu
+ // flickering, then ask the server what is true now.
+ if (currentUser.module_access) setMyModuleAccess(currentUser.module_access);
+ authedFetch('/api/auth/modules/access/me')
+ .then(r => (r.ok ? r.json() : null))
+ .then(d => { if (d && d.modules) setMyModuleAccess(d.modules); })
+ .catch(() => { /* keep whatever the login gave us */ });
  }, [currentUser]);
 
  // Fetch all users module access for admin settings
  async function fetchModuleAccessAll() {
+ try {
+ const mr = await authedFetch('/api/auth/modules/list');
+ if (mr.ok) setAllModules(await mr.json());
+ } catch (e) { /* the grid falls back to the keys already on each row */ }
+
  setMaLoading(true);
  try {
  const r = await authedFetch('/api/auth/modules/access-all');
@@ -2065,6 +2209,24 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  });
  }
 
+ // FastAPI's `detail` is a string for a deliberate error, a LIST of
+ // objects for a validation failure, and an object for the duplicate-customer
+ // check. `new Error(detail)` on any of the last two produces the useless
+ // "[object Object]" a salesperson was shown instead of being told what was
+ // wrong with the customer they were adding.
+ function detailText(detail, fallback) {
+ if (!detail) return fallback;
+ if (typeof detail === 'string') return detail;
+ if (Array.isArray(detail)) {
+ // [{loc: ['body','phone'], msg: 'field required'}, ...]
+ return detail.map(d => {
+ const field = Array.isArray(d.loc) ? d.loc[d.loc.length - 1] : null;
+ return field ? `${field}: ${d.msg || 'invalid'}` : (d.msg || 'invalid');
+ }).join('; ') || fallback;
+ }
+ return detail.message || detail.detail || fallback;
+ }
+
  async function saveItem(entity, endpoint) {
  try {
  setLoading(true);
@@ -2094,7 +2256,23 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  if (token) headers.Authorization = `Bearer ${token}`;
 
  const res = await authedFetch(url, { method, headers, body: JSON.stringify(payload) });
- if (!res.ok) throw new Error((await res.json()).detail || 'Save failed');
+
+ // 409 on a customer is the duplicate check, not a failure: the app found
+ // someone who looks like this one and wants a person to decide. The other
+ // customer form already did this; this one threw the raw object instead.
+ if (res.status === 409 && entity === 'customer') {
+ const body = await res.json().catch(() => ({}));
+ const matches = (body.detail && body.detail.matches) || [];
+ if (matches.length) {
+ setDupeCheck({ entered: payload, matches });
+ setLoading(false);
+ return;
+ }
+ }
+ if (!res.ok) {
+ const body = await res.json().catch(() => ({}));
+ throw new Error(detailText(body.detail, `Save failed (${res.status})`));
+ }
  notify(`${entity} saved`, 'success');
  setShowForm('');
  setEditingItem(null);
@@ -2366,7 +2544,10 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  warehouse_id: forms.salesOrder.warehouse_id,
  required_date: forms.salesOrder.required_date ? `${forms.salesOrder.required_date}T00:00:00` : null,
  notes: forms.salesOrder.notes || null,
- payment_status: forms.salesOrder.payment_status || 'unpaid',
+ // Orders are always created unpaid. Money taken at the counter is
+ // recorded against the order afterwards, which is what writes the
+ // invoice and the payment row the receipt is built from.
+ payment_status: 'unpaid',
  order_type: forms.salesOrder.order_type || 'retail',
  lines: forms.salesOrder.lines.map(l => ({
  product_id: l.product_id,
@@ -2389,9 +2570,39 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  // invoice was ever downloaded automatically.
  const newOrder = result.data || result;
  const newOrderId = newOrder && newOrder.id;
- if (forms.salesOrder.payment_status === 'paid' && newOrderId) {
+ const takeNow = forms.salesOrder.payment_status;
+ if ((takeNow === 'paid' || takeNow === 'partial') && newOrderId) {
+ // Record the money BEFORE the receipt. A receipt is evidence that
+ // payment was received; issuing one without recording the money is
+ // how thirty orders ended up flagged paid with nothing behind them.
+ try {
+ const amount = takeNow === 'partial'
+ ? Number(forms.salesOrder.amount_received || 0) : null;
+ if (takeNow === 'partial' && !(amount > 0)) {
+ notify('Enter how much was received', 'error');
+ return;
+ }
+ const pr = await authedFetch(
+ `/api/payment-reconciliation/order/${newOrderId}/take-payment`, {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json' },
+ body: JSON.stringify({
+ amount,
+ payment_method: forms.salesOrder.payment_method || 'cash',
+ reference: forms.salesOrder.payment_reference || null,
+ }),
+ });
+ const paid = await pr.json();
+ if (!pr.ok) throw new Error(paid.detail || 'Could not record the payment');
  await downloadReceipt(newOrderId);
- notify('Sales order created and receipt downloaded', 'success');
+ notify(
+ paid.is_part_payment
+ ? `Receipt ${paid.receipt_number}. ${formatCurrency(paid.balance_outstanding)} still outstanding.`
+ : `Receipt ${paid.receipt_number}. Paid in full.`,
+ paid.is_part_payment ? 'warning' : 'success');
+ } catch (payErr) {
+ notify(`Order created, but the payment was not recorded: ${payErr.message}`, 'error');
+ }
  } else if (newOrderId) {
  await downloadInvoice(newOrderId);
  // Report the same total payable the invoice PDF prints, so the operator
@@ -2413,6 +2624,11 @@ function AppMain({ currentUser = null, commUnread = { notices: 0, messages: {}, 
  notify('Sales order created', 'success');
  }
  
+ // The delivery code is minted with the order. Offer it now, while the
+ // sales person still has the customer's chat open -- and only to them
+ // and the admin, which the server is what enforces.
+ if (newOrderId) setShowCustomerCode({ id: newOrderId, number: null });
+
  setShowForm('');
  resetForm('salesOrder');
  setCustomerUnpaidOrders(null);
@@ -3371,20 +3587,27 @@ ${short}
      ['Main', [['dashboard','Dashboard','grid']]],
      ['Products & Materials', [
        ['products','Products','box'],['rawMaterials','Raw Materials','tag'],
-       ['stockManagement','Stock Management','pkg'],['consumables','Consumables','pkg'],
+       ['stockManagement','Stock Management','pkg'],
      ]],
      ['Operations', [
-       ['production','Production','factory'],['productionTasks','Production Tasks','clip'],
+       ['production','Production','factory'],['productionOrders','Production Orders','clip'],
+       ['productionRuns','Production Runs','factory'],
+       ['productionTasks','Production Tasks','clip'],
        ['productionCompletions','Completions','layers'],['procurement','Procurement','cart'],
        ['machinesEquipment','Equipment','gear'],
+       ['consumables','Factory Consumables','flask'],
+       ['consumptionAnalytics','Consumption Reports','chart'],
        ['transfers','Transfers','transfer'],['receiveTransfers','Receive Transfers','inbox'],
        ['damagedTransfers','Damaged Transfers','alert'],['returns','Returned Products','undo'],
      ]],
-     ['Quality & Regulatory', [['sop','SOP / GMP','flask'],['regulatoryCompliance','Regulatory','shield']]],
+     ['Quality & Regulatory', [['auditTrail','Audit Trail','shield'],['qmsReadiness','QMS Readiness','clip'],['sop','SOP / GMP','flask'],['regulatoryCompliance','Regulatory','shield']]],
      ['Sales & Distribution', [
        ['sales','Sales','cart'],['customerOrders','Customer Orders','receipt'],
-       ['customers','Customers','users'],['paymentTracking','Payments & Debt','card'],
-       ['logistics','Logistics','truck'],['marketing','Marketing','trendup'],
+       ['customers','Customers','users'],['customerMerge','Duplicate Customers','users'],
+       ['paymentTracking','Payments & Debt','card'],
+       ['paymentReconciliation','Payment Reconciliation','bank'],
+       ['dispatchDesk','Dispatch Desk','pkg'],['deliveryConfirm','Confirm Delivery','truck'],
+       ['logistics','Logistics','truck'],['marketing','Marketing','trendup'],['clinicalDesk','Clinical Information','flask'],
      ]],
      ['Finance', [
        ['accounting','Accounting','bank'],['distribution','Payment Distribution','split'],
@@ -3401,11 +3624,7 @@ ${short}
        ['quotations','Quotations','doc'],
        ['deliveryDesk','Delivery Desk','truck'],
        ['custodyDesk','Goods Movement & Receipt','truck'],
-       ['consumables','Factory Consumables','asset'],
        ['endOfDay','End-of-Day Record','cal'],
-       ['consumptionAnalytics','Consumption Reports','chart'],
-       ['productionOrders','Production Orders','asset'],
-       ['productionRuns','Production Runs','asset'],
        ['commandCentre','Command Centre','chart'],
        ['distributors','Distributors & Territories','map'],
        ['batches','Batches & Recall','asset'],
@@ -3413,9 +3632,13 @@ ${short}
        ['recalls','Recalls & Complaints','shield'],
      ]],
      ['People', [
-       ['staff','Staff','users'],['hrCustomerCare','HR / Customer Care','users'],
+       ['taskDesk','Tasks & Requests','clip'],
+       ['staff','Staff','users'],['staffArchive','Former Staff','users'],
+       ['idCards','Staff ID Cards','card'],
+       ['hrCustomerCare','HR / Customer Care','users'],
        ['attendance','Attendance','cal'],['salaryPayroll','Salary & Payroll','card'],
-       ['training','Training Academy','cap'],
+       ['payrollRuns','Processed Payrolls','wallet'],
+       ['training','Training Academy','cap'],['vatDesk','VAT & Tax','receipt'],
      ]],
      ['Communication', [
        ['communication','Communication','comms'],['announcements','Announcements','bell'],
@@ -3472,10 +3695,21 @@ ${short}
      // batches, attention and recalls are deliberately NOT in that list: a
      // picker has to know which batch to take, and a recall has to be
      // collected by whoever is actually in the warehouse.
-     if (['letters','profits','accounting','distribution','announcements','geomap','regulatoryCompliance','networkWifi'].includes(m))
-       return !currentUser || currentUser.role === 'admin';
      if (!currentUser || currentUser.role === 'admin') return true;
      if (m === 'dashboard') return true;
+     // Everybody sees their own tasks and can raise a request. The
+     // screen itself asks the server what else this person may do:
+     // the board, the people picker and assigning are manager-only
+     // and simply do not appear. Hiding the menu entry instead would
+     // mean a task assigned to somebody they cannot open.
+     if (m === 'taskDesk') return true;
+     // An EXPLICIT grant wins. These screens stay admin-only by default --
+     // nothing is opened by adding them to the access grid -- but an admin
+     // who deliberately ticks Accounting for the accountant now gets what
+     // they asked for, instead of a checkbox that saves and does nothing.
+     if (myModuleAccess && myModuleAccess[m] === true) return true;
+     if (['letters','profits','accounting','distribution','announcements','geomap','regulatoryCompliance','networkWifi'].includes(m))
+       return false;
      if (m === 'customerOrders' && myModuleAccess && myModuleAccess['sales']) return true;
      if (myModuleAccess && myModuleAccess[m] !== undefined) return myModuleAccess[m];
      return false;
@@ -3495,6 +3729,14 @@ ${short}
            <button key={m} className={`sidebar-btn ${activeModule===m?'active':''}`} onClick={() => { setActiveModule(m); setSidebarVisible(false); }}>
              {Svg(ICONS[icon] || ICONS.grid)}
              <span className="nav-label">{label}</span>
+             {m === 'taskDesk' && (workWaiting.mine_open + workWaiting.unassigned) > 0 && (
+               <span title={[workWaiting.mine_open ? `${workWaiting.mine_open} assigned to you` : null,
+                             workWaiting.unassigned ? `${workWaiting.unassigned} waiting to be assigned` : null]
+                             .filter(Boolean).join(', ')}
+                     style={{background: workWaiting.mine_overdue > 0 ? '#ef4444' : '#2563eb',color:'#fff',fontSize:'10px',fontWeight:700,minWidth:'18px',height:'18px',borderRadius:'9px',display:'flex',alignItems:'center',justifyContent:'center',padding:'0 4px',boxShadow:'0 2px 6px rgba(37,99,235,0.45)'}}>
+                 {workWaiting.mine_open + workWaiting.unassigned > 99 ? '99+' : workWaiting.mine_open + workWaiting.unassigned}
+               </span>
+             )}
              {m === 'communication' && (commUnread.notices + commUnread.messages_total) > 0 && (
                <span style={{background:'#ef4444',color:'#fff',fontSize:'10px',fontWeight:700,minWidth:'18px',height:'18px',borderRadius:'9px',display:'flex',alignItems:'center',justifyContent:'center',padding:'0 4px',boxShadow:'0 2px 6px rgba(239,68,68,0.5)'}}>
                  {commUnread.notices + commUnread.messages_total > 99 ? '99+' : commUnread.notices + commUnread.messages_total}
@@ -3527,6 +3769,66 @@ ${short}
  {/* Main Content Area */}
  <div className={`main-wrapper ${sidebarVisible ? '' : 'expanded'}`}>
 
+ {/* Modals live HERE, above every activeModule block, because a modal
+     mounted inside one screen only renders on that screen. Both of these
+     were inside the Returns block: pressing Mark Paid on Sales set the
+     state and drew nothing, so the button looked broken. */}
+ {showCustomerCode && (
+ <CustomerCodeDialog
+ orderId={showCustomerCode.id}
+ orderNumber={showCustomerCode.number}
+ onClose={() => setShowCustomerCode(null)}
+ />
+ )}
+
+ {receiptFor && (
+ <TakePaymentDialog
+ orderId={receiptFor.id}
+ orderNumber={receiptFor.number}
+ notify={notify}
+ onClose={() => setReceiptFor(null)}
+ onReceipt={() => { downloadReceipt(receiptFor.id); fetchAllData(); }}
+ onInvoice={() => { downloadInvoice(receiptFor.id); fetchAllData(); }}
+ />
+ )}
+
+ {dupeCheck && (
+ <DuplicateCustomerDialog
+ entered={dupeCheck.entered}
+ matches={dupeCheck.matches}
+ busy={dupeBusy}
+ onCancel={() => setDupeCheck(null)}
+ onUseExisting={(m) => {
+ // Nothing is created. The record they already have is the answer.
+ // Either customer form may have opened this, so close both.
+ setDupeCheck(null);
+ setCustShowForm(false); setCustEditing(null);
+ setShowForm(''); setEditingItem(null);
+ notify(`Using the existing record for ${m.name}.`, 'success');
+ fetchData('customers');
+ }}
+ onCreateAnyway={async (reason) => {
+ setDupeBusy(true);
+ try {
+ const r = await authedFetch('/api/sales/customers', {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json' },
+ body: JSON.stringify({ ...dupeCheck.entered, duplicate_ack_reason: reason }),
+ });
+ const b = await r.json().catch(() => ({}));
+ if (!r.ok) throw new Error(typeof b.detail === 'string' ? b.detail : 'Could not add the customer');
+ notify('Customer registered. Your reason is kept on the record.', 'success');
+ setDupeCheck(null);
+ setCustShowForm(false); setCustEditing(null);
+ setShowForm(''); setEditingItem(null);
+ fetchData('customers');
+ } catch (e) { notify(e.message, 'error'); }
+ finally { setDupeBusy(false); }
+ }}
+ />
+ )}
+
+
  {/* Top navigation bar */}
  <header className="app-topbar">
  <button className="tb-icon" title="Toggle menu" onClick={() => setSidebarVisible(!sidebarVisible)}>
@@ -3544,8 +3846,8 @@ ${short}
  <button className="tb-icon" title="Refresh data" onClick={fetchAllData}>
  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M23 4v6h-6M1 20v-6h6M20.5 9A9 9 0 0 0 5.6 5.6L1 10M3.5 15a9 9 0 0 0 14.9 3.4L23 14"/></svg>
  </button>
- <button className="tb-icon" title="Notifications">
- <span className="tb-dot" />
+ <button className="tb-icon" title={attnTitle} onClick={() => setActiveModule('attention')}>
+ {attnBadge && <span className={`tb-count${attnClass}`}>{attnBadge}</span>}
  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
  </button>
  <span className="tb-date">{new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span>
@@ -4557,20 +4859,20 @@ ${short}
  {order.payment_status === 'unpaid' ? (
  <>
  <button onClick={() => createInvoiceFromOrder(order.id)} className="btn btn-primary" title="Generate Invoice for Payment Tracking" style={{background:'#8e44ad',color:'#fff',border:'none',marginRight:4}}>Generate Invoice</button>
- <button onClick={() => markOrderAsPaid(order.id)} className="btn btn-success" title="Mark as Paid & Generate Receipt">Mark Paid</button>
+ <button onClick={() => setReceiptFor({ id: order.id, number: order.order_number })} className="btn btn-success" title="Record payment -- in full or in part">Mark Paid</button>
  <button onClick={() => downloadInvoice(order.id)} className="btn btn-secondary" title="Download Invoice">Invoice PDF</button>
  <button onClick={() => printInvoiceThermal(order.id)} className="btn btn-primary" title="Print Invoice (Thermal)" style={{background:'#e67e22',color:'#fff',border:'none'}}>Print</button>
  </>
  ) : order.payment_status === 'partial' ? (
  <>
  <button onClick={() => createInvoiceFromOrder(order.id)} className="btn btn-primary" title="View/Create Invoice" style={{background:'#8e44ad',color:'#fff',border:'none',marginRight:4}}>Track Payments</button>
- <button onClick={() => markOrderAsPaid(order.id)} className="btn btn-success" title="Mark as Fully Paid">Mark Paid</button>
- <button onClick={() => downloadReceipt(order.id)} className="btn btn-primary" title="Download Receipt">Receipt</button>
+ <button onClick={() => setReceiptFor({ id: order.id, number: order.order_number })} className="btn btn-success" title="Record payment -- in full or in part">Mark Paid</button>
+ <button onClick={() => setReceiptFor({ id: order.id, number: order.order_number })} className="btn btn-primary" title="Record payment and produce the document">Receipt</button>
  <button onClick={() => printReceiptThermal(order.id)} className="btn btn-primary" title="Print Receipt (Thermal)" style={{background:'#e67e22',color:'#fff',border:'none'}}>Print</button>
  </>
  ) : (
  <>
- <button onClick={() => downloadReceipt(order.id)} className="btn btn-primary" title="Download Receipt">Receipt</button>
+ <button onClick={() => setReceiptFor({ id: order.id, number: order.order_number })} className="btn btn-primary" title="Record payment and produce the document">Receipt</button>
  <button onClick={() => printReceiptThermal(order.id)} className="btn btn-primary" title="Print Receipt (Thermal)" style={{background:'#e67e22',color:'#fff',border:'none'}}>Print</button>
  </>
  )}}
@@ -4788,7 +5090,16 @@ ${short}
  } else {
  res = await authedFetch('/api/sales/customers', { method:'POST', headers, body:JSON.stringify(payload) });
  }
- if (!res.ok) { const err = await res.json(); throw new Error(err.detail||'Failed'); }
+ // 409 means the app found a customer that looks like this one. It is a
+ // question, not a failure: the dialog shows what it found and the person
+ // decides. Blocking outright would teach people to mistype a digit to get
+ // past it, which produces the same duplicate with worse data.
+ if (res.status === 409) {
+ const body = await res.json().catch(() => ({}));
+ const matches = (body.detail && body.detail.matches) || [];
+ if (matches.length) { setDupeCheck({ entered: payload, matches }); return; }
+ }
+ if (!res.ok) { const err = await res.json(); throw new Error(typeof err.detail === 'string' ? err.detail : (err.detail?.message || 'Failed')); }
  notify(custEditing ? 'Customer updated successfully' : 'Customer registered successfully', 'success');
  setCustShowForm(false); setCustEditing(null);
  fetchData('customers');
@@ -5180,16 +5491,20 @@ ${short}
  <div style={{fontSize:13,opacity:0.85}}>Total Qty Returned</div>
  </div>
  <div className="stat-card" style={{background:'linear-gradient(135deg,#fa709a 0%,#fee140 100%)',color:'#fff',borderRadius:12,padding:20}}>
- <div style={{fontSize:28,fontWeight:700}}>{returnsSummary.pending_refunds}</div>
- <div style={{fontSize:13,opacity:0.85}}>Pending Refunds</div>
+ <div style={{fontSize:28,fontWeight:700}}>{returnsSummary.needs_review ?? returnsSummary.pending_refunds}</div>
+ <div style={{fontSize:13,opacity:0.85}} title="Returns not yet matched to the sale they came from. Until they are, there is no customer to credit and no price to credit them at.">Needs Review</div>
  </div>
  <div className="stat-card" style={{background:'linear-gradient(135deg,#43e97b 0%,#38f9d7 100%)',color:'#fff',borderRadius:12,padding:20}}>
  <div style={{fontSize:28,fontWeight:700}}>{returnsSummary.today_returns}</div>
  <div style={{fontSize:13,opacity:0.85}}>Today's Returns</div>
  </div>
  <div className="stat-card" style={{background:'linear-gradient(135deg,#4facfe 0%,#00f2fe 100%)',color:'#fff',borderRadius:12,padding:20}}>
- <div style={{fontSize:28,fontWeight:700}}>{Number(returnsSummary.total_refund_amount).toLocaleString('en-NG', {style:'currency',currency:'NGN'})}</div>
- <div style={{fontSize:13,opacity:0.85}}>Total Refunded</div>
+ <div style={{fontSize:28,fontWeight:700}}>{Number(returnsSummary.credited_to_debt || 0).toLocaleString('en-NG', {style:'currency',currency:'NGN'})}</div>
+ <div style={{fontSize:13,opacity:0.85}} title="Value of returned goods taken off what customers owed. This is what a return normally does.">Credited to Debt</div>
+ </div>
+ <div className="stat-card" style={{background:'linear-gradient(135deg,#6a85b6 0%,#bac8e0 100%)',color:'#fff',borderRadius:12,padding:20}}>
+ <div style={{fontSize:28,fontWeight:700}}>{Number(returnsSummary.credit_on_account || 0).toLocaleString('en-NG', {style:'currency',currency:'NGN'})}</div>
+ <div style={{fontSize:13,opacity:0.85}} title="Customers had already paid, so this is held against their next order. Paying it out in cash needs an admin to approve it with a reason.">Credit on Account</div>
  </div>
  </div>
 
@@ -5400,6 +5715,17 @@ ${short}
  </div>
  )}
 
+
+
+ {trailReturn && (
+ <ReturnTrail
+ row={trailReturn}
+ notify={notify}
+ onClose={() => setTrailReturn(null)}
+ onChanged={() => { fetchReturns(); fetchReturnsSummary(); }}
+ />
+ )}
+
  {/* Returns Table */}
  <div className="table-container">
  <table className="data-table">
@@ -5412,9 +5738,9 @@ ${short}
  <th>Qty</th>
  <th>Reason</th>
  <th>Condition</th>
- <th>Refund Status</th>
- <th>Refund Amt</th>
- <th>Processed By</th>
+ <th>Settlement</th>
+ <th>Value</th>
+ <th>Recorded By</th>
  <th>Actions</th>
  </tr>
  </thead>
@@ -5424,14 +5750,17 @@ ${short}
  <td>{r.return_date ? new Date(r.return_date).toLocaleDateString() : 'N/A'}</td>
  <td>{r.product_name} <span style={{fontSize:10,color:'#999'}}>({r.product_sku})</span></td>
  <td>{r.warehouse_name}</td>
- <td>{r.customer_name || '-'}</td>
+ <td>{r.customer_name || <span style={{color:'#9AA0A6'}} title="Not matched to a sale yet">not matched</span>}</td>
  <td style={{fontWeight:600}}>{r.quantity.toLocaleString()}</td>
  <td><span style={{background:'#fff3e0',color:'#e65100',padding:'2px 8px',borderRadius:12,fontSize:11}}>{r.return_reason}</span></td>
  <td><span style={{background: r.return_condition === 'good' ? '#e8f5e9' : '#fce4ec', color: r.return_condition === 'good' ? '#2e7d32' : '#c62828', padding:'2px 8px',borderRadius:12,fontSize:11,fontWeight:600}}>{r.return_condition}</span></td>
- <td><span className={`status ${r.refund_status}`} style={{fontSize:11}}>{r.refund_status}</span></td>
- <td>{r.refund_amount ? Number(r.refund_amount).toLocaleString('en-NG', {style:'currency',currency:'NGN'}) : '-'}</td>
- <td>{r.processed_by_name || '-'}</td>
+ <td><span style={{background: r.settlement_status === 'settled' ? '#E6F4EA' : '#FFF4E5', color: r.settlement_status === 'settled' ? '#137333' : '#8A5300', padding:'2px 8px',borderRadius:12,fontSize:11,fontWeight:600}}>{(r.settlement_status || 'needs review').replace(/_/g,' ')}</span></td>
+ <td>{r.return_value != null ? Number(r.return_value).toLocaleString('en-NG', {style:'currency',currency:'NGN'}) : <span style={{color:'#9AA0A6'}} title="Not matched to a sale, so it has no value yet">not valued</span>}</td>
+ <td>{r.recorded_by || <span style={{color:'#9AA0A6'}} title="This return predates the change that records who took it in">not recorded</span>}</td>
  <td>
+ <button className="btn btn-sm" style={{fontSize:10,padding:'3px 8px',marginRight:4,background:'#2D6CDF',color:'#fff'}} onClick={() => setTrailReturn(r)}>
+ {r.settlement_status === 'settled' ? 'Trail' : 'Match & settle'}
+ </button>
  <button className="btn btn-sm" style={{fontSize:10,padding:'3px 8px',marginRight:4}} onClick={() => {
  setEditingReturn(r);
  setReturnForm({ ...returnForm, return_condition: r.return_condition, refund_status: r.refund_status, refund_amount: r.refund_amount || '', notes: r.notes || '' });
@@ -6442,6 +6771,177 @@ ${short}
  {/* =================== PRODUCTION CONSUMABLES =================== */}
  {/* End-of-day consumables: used, checked, posted. */}
  {/* Consumption reports: what was used, what it cost. */}
+ {/* Every payroll that has been calculated, and what still has to
+     happen to it: approve puts the cost in the ledger, pay settles it. */}
+ {/* VAT: the rate, how each product is treated, and the input VAT
+     that is reclaimable because medical products are zero-rated. */}
+ {/* What the quality system must hold, against what it holds. The
+     gap is the thing an inspection turns on. */}
+ {/* Clinical product information for the field. Search first, because
+     a representative is asked a question and has seconds to answer. */}
+ {activeModule === 'clinicalDesk' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <h2>Clinical Information</h2>
+ </div>
+ </div>
+ <ClinicalDesk notify={notify} />
+ </div>
+ )}
+
+ {activeModule === 'qmsReadiness' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <h2>QMS Readiness</h2>
+ </div>
+ </div>
+ <QmsReadiness notify={notify} />
+ </div>
+ )}
+
+ {activeModule === 'vatDesk' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <h2>VAT &amp; Tax</h2>
+ </div>
+ </div>
+ <VatDesk notify={notify} />
+ </div>
+ )}
+
+ {/* Orders flagged paid with no money recorded. Each customer holds a
+     receipt saying PAID while their statement shows the amount owing. */}
+ {activeModule === 'auditTrail' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Audit Trail</h2>
+ </div>
+ </div>
+ <AuditTrail notify={notify} />
+ </div>
+ )}
+
+ {activeModule === 'taskDesk' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Tasks &amp; Requests</h2>
+ </div>
+ </div>
+ <TaskDesk notify={notify} currentUser={currentUser} />
+ </div>
+ )}
+
+ {activeModule === 'dispatchDesk' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Dispatch Desk</h2>
+ </div>
+ </div>
+ <DispatchDesk notify={notify} />
+ </div>
+ )}
+
+ {activeModule === 'deliveryConfirm' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Confirm Delivery</h2>
+ </div>
+ </div>
+ <DeliveryConfirm notify={notify} />
+ </div>
+ )}
+
+ {activeModule === 'customerMerge' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Duplicate Customers</h2>
+ </div>
+ </div>
+ <CustomerMerge notify={notify} />
+ </div>
+ )}
+
+ {activeModule === 'paymentReconciliation' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <h2>Payment Reconciliation</h2>
+ </div>
+ </div>
+ <PaymentReconciliation notify={notify} />
+ </div>
+ )}
+
+ {activeModule === 'payrollRuns' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <h2>Processed Payrolls</h2>
+ </div>
+ </div>
+ <PayrollRuns notify={notify} />
+ </div>
+ )}
+
+ {/* People who have left. Gone from payroll, kept in the record. */}
+ {activeModule === 'staffArchive' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <h2>Former Staff</h2>
+ </div>
+ </div>
+ <StaffArchive notify={notify} />
+ </div>
+ )}
+
+ {activeModule === 'idCards' && (
+ <div className="module-content">
+ <div className="module-header">
+ <div className="module-header-left">
+ <img src="/company-logo.png" alt="AstroBSM StockMaster" className="module-logo" onError={(e) => { e.target.style.display = 'none'; }} />
+ <h2>Staff ID Cards</h2>
+ </div>
+ </div>
+ <IdCards notify={notify} currentUser={currentUser} />
+ </div>
+ )}
+
+ {needsPhoto && (
+ <PhotoPrompt
+  onSave={async (payload) => {
+   const res = await authedFetch('/api/idcards/me/photo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+   });
+   if (!res.ok) {
+    const b = await res.json().catch(() => ({}));
+    throw new Error(b.detail || 'The photo could not be saved.');
+   }
+   setNeedsPhoto(false);
+   notify('Thank you -- your photograph is saved.', 'success');
+  }}
+  onSkip={() => {
+   sessionStorage.setItem('headshotPromptDismissed', '1');
+   setNeedsPhoto(false);
+  }}
+ />
+ )}
+
  {activeModule === 'consumptionAnalytics' && (
  <div className="module-content">
  <div className="module-header">
@@ -8048,21 +8548,50 @@ ${short}
  {ptSelectedDebtor.summary && (
  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))',gap:16,marginBottom:20}}>
  <div style={{background:'#fff',padding:16,borderRadius:8,boxShadow:'0 1px 3px rgba(0,0,0,.1)',textAlign:'center'}}>
- <div style={{fontSize:22,fontWeight:700,color:'#2c3e50'}}>{ptSelectedDebtor.summary.total_invoices}</div><div style={{color:'#888',fontSize:12}}>Invoices</div>
+ <div style={{fontSize:22,fontWeight:700,color:'#2c3e50'}}>{ptSelectedDebtor.summary.unsettled_count}</div><div style={{color:'#888',fontSize:12}}>Unsettled documents</div>{ptSelectedDebtor.summary.oldest_days != null && (<div style={{color:'#888',fontSize:11,marginTop:4}}>oldest {ptSelectedDebtor.summary.oldest_days} days</div>)}
  </div>
  <div style={{background:'#fff',padding:16,borderRadius:8,boxShadow:'0 1px 3px rgba(0,0,0,.1)',textAlign:'center'}}>
- <div style={{fontSize:22,fontWeight:700,color:'#3498db'}}>{formatCurrency(ptSelectedDebtor.summary.total_invoiced)}</div><div style={{color:'#888',fontSize:12}}>Total Invoiced</div>
+ <div style={{fontSize:22,fontWeight:700,color:'#3498db'}}>{currencyOrUnknown(ptSelectedDebtor.summary.lifetime_billed)}</div><div style={{color:'#888',fontSize:12}}>Lifetime billed</div>
  </div>
  <div style={{background:'#fff',padding:16,borderRadius:8,boxShadow:'0 1px 3px rgba(0,0,0,.1)',textAlign:'center'}}>
- <div style={{fontSize:22,fontWeight:700,color:'#27ae60'}}>{formatCurrency(ptSelectedDebtor.summary.total_paid)}</div><div style={{color:'#888',fontSize:12}}>Total Paid</div>
+ <div style={{fontSize:22,fontWeight:700,color:'#27ae60'}}>{currencyOrUnknown(ptSelectedDebtor.summary.lifetime_paid)}</div><div style={{color:'#888',fontSize:12}}>Lifetime paid</div>
  </div>
  <div style={{background:'#fff',padding:16,borderRadius:8,boxShadow:'0 1px 3px rgba(0,0,0,.1)',textAlign:'center'}}>
- <div style={{fontSize:22,fontWeight:700,color:'#e74c3c'}}>{formatCurrency(ptSelectedDebtor.summary.outstanding_balance)}</div><div style={{color:'#888',fontSize:12}}>Outstanding</div>
+ <div style={{fontSize:22,fontWeight:700,color:'#e74c3c'}}>{currencyOrUnknown(ptSelectedDebtor.summary.total_balance)}</div><div style={{color:'#888',fontSize:12}}>Outstanding (all debts)</div>{Number(ptSelectedDebtor.summary.previous_balance||0) > 0 && (<div style={{color:'#8e44ad',fontSize:11,marginTop:4}}>{formatCurrency(ptSelectedDebtor.summary.orders_balance)} orders + {formatCurrency(ptSelectedDebtor.summary.previous_balance)} previous</div>)}{ptSelectedDebtor.summary.credit_limit_exceeded && (<div style={{color:'#c0392b',fontSize:11,marginTop:4,fontWeight:600}}>over the {formatCurrency(ptSelectedDebtor.summary.credit_limit)} credit limit</div>)}
  </div>
  </div>
  )}
 
- <h4>Invoices</h4>
+ {/* Every unsettled document, from the same source as the customer's
+     printed statement. This sums EXACTLY to the Outstanding card above.
+     The Invoices table below is history: invoices are raised lazily here,
+     so an unpaid order often has no invoice row at all and appeared in
+     neither place. */}
+ <h4>Outstanding documents ({(ptSelectedDebtor.unsettled||[]).length})</h4>
+ {ptSelectedDebtor.unsettled && ptSelectedDebtor.unsettled.length > 0 ? (
+ <div className="table-responsive" style={{marginBottom:20}}><table className="data-table"><thead><tr>
+ <th>Reference</th><th>Type</th><th>Date</th><th>Age</th><th>Billed</th><th>Paid</th><th>Returned</th><th>Balance</th>
+ </tr></thead><tbody>
+ {ptSelectedDebtor.unsettled.map(d => (
+ <tr key={`${d.kind}-${d.id}`}>
+ <td><strong>{d.invoice_number || d.reference}</strong>{d.invoice_number && d.reference !== d.invoice_number && (<div style={{fontSize:11,color:'#888'}}>{d.reference}</div>)}</td>
+ <td><span style={{background:d.kind==='LEGACY'?'#8e44ad':'#3498db',color:'#fff',padding:'3px 10px',borderRadius:12,fontSize:11,fontWeight:600}}>{d.kind==='LEGACY'?'PREVIOUS':'ORDER'}</span>{d.kind==='ORDER' && !d.invoice_number && (<div style={{fontSize:11,color:'#e67e22',marginTop:3}}>not yet invoiced</div>)}</td>
+ <td>{(d.date||'').slice(0,10)}</td>
+ <td>{d.age_days != null ? `${d.age_days}d` : '-'}</td>
+ <td>{formatCurrency(d.original_amount)}</td>
+ <td style={{color:'#27ae60'}}>{formatCurrency(d.paid_amount||0)}</td>
+ <td style={{color:'#8e44ad'}}>{d.credited_amount ? formatCurrency(d.credited_amount) : '-'}</td>
+ <td style={{color:'#e74c3c',fontWeight:700}}>{formatCurrency(d.balance)}</td>
+ </tr>
+ ))}
+ <tr style={{background:'#fdf2f2',fontWeight:700}}>
+ <td colSpan={7} style={{textAlign:'right'}}>TOTAL OUTSTANDING</td>
+ <td style={{color:'#e74c3c'}}>{formatCurrency(ptSelectedDebtor.summary?.total_balance)}</td>
+ </tr>
+ </tbody></table></div>
+ ) : <p style={{color:'#888'}}>Nothing outstanding.</p>}
+
+ <h4>Invoices raised <span style={{fontWeight:400,fontSize:12,color:'#888'}}>(history &mdash; does not include orders awaiting an invoice)</span></h4>
  {ptSelectedDebtor.invoices && ptSelectedDebtor.invoices.length > 0 ? (
  <div className="table-responsive" style={{marginBottom:20}}><table className="data-table"><thead><tr>
  <th>Invoice #</th><th>Date</th><th>Due Date</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th><th>Action</th>
@@ -9695,9 +10224,9 @@ ${short}
  <tr style={{background:'#f1f3f5'}}>
  <th style={{padding:'10px 8px',textAlign:'left',position:'sticky',left:0,background:'#f1f3f5',zIndex:2,minWidth:180,borderBottom:'2px solid #dee2e6'}}>User</th>
  <th style={{padding:'10px 4px',textAlign:'center',fontSize:10,borderBottom:'2px solid #dee2e6',minWidth:30}} title="Select All">All</th>
- {['staff','attendance','products','rawMaterials','stockManagement','production','productionTasks','productionCompletions','consumables','machinesEquipment','transfers','returns','damagedTransfers','receiveTransfers','sales','paymentTracking','procurement','logistics','marketing','hrCustomerCare','reports','financial','userManagement','settings'].map(mod => (
- <th key={mod} style={{padding:'10px 4px',textAlign:'center',fontSize:9,textTransform:'uppercase',letterSpacing:0.3,borderBottom:'2px solid #dee2e6',minWidth:65,whiteSpace:'nowrap'}}>
- {mod === 'rawMaterials' ? 'Raw Mat.' : mod === 'stockManagement' ? 'Stock Mgt' : mod === 'productionTasks' ? 'Prod.Tasks' : mod === 'productionCompletions' ? 'Prod.Comp' : mod === 'machinesEquipment' ? 'Machines' : mod === 'transfers' ? 'Transfers' : mod === 'returns' ? 'Returns' : mod === 'damagedTransfers' ? 'Dmg Trans' : mod === 'receiveTransfers' ? 'Receive' : mod === 'paymentTracking' ? 'Pay & Debt' : mod === 'hrCustomerCare' ? 'HR/CustCare' : mod === 'userManagement' ? 'User Mgt' : mod.charAt(0).toUpperCase() + mod.slice(1)}
+ {(allModules.length ? allModules.map(m => m.key) : Object.keys(moduleAccessData[0]?.modules || {})).map(mod => (
+ <th key={mod} title={(allModules.find(m => m.key === mod) || {}).label || mod} style={{padding:'10px 4px',textAlign:'center',fontSize:9,textTransform:'uppercase',letterSpacing:0.3,borderBottom:'2px solid #dee2e6',minWidth:65,whiteSpace:'nowrap'}}>
+ {(allModules.find(m => m.key === mod) || {}).label || mod}
  </th>
  ))}
  <th style={{padding:'10px 8px',borderBottom:'2px solid #dee2e6'}}>Save</th>
@@ -9706,7 +10235,10 @@ ${short}
  <tbody>
  {moduleAccessData.filter(u => u.is_active).map((u, idx) => {
  const isAdmin = u.role === 'admin';
- const mods = ['staff','attendance','products','rawMaterials','stockManagement','production','productionTasks','productionCompletions','consumables','machinesEquipment','transfers','returns','damagedTransfers','receiveTransfers','sales','paymentTracking','procurement','logistics','marketing','hrCustomerCare','reports','financial','userManagement','settings'];
+ // Same source as the header, so a column can never appear with no
+ // checkbox under it.
+ const mods = allModules.length ? allModules.map(m => m.key)
+   : Object.keys(u.modules || {});
  const allChecked = mods.every(m => u.modules[m]);
  return (
  <tr key={u.user_id} style={{background: idx%2===0?'#fff':'#fafbfc', opacity: isAdmin ? 0.6 : 1}}>
@@ -11981,7 +12513,16 @@ ${short}
  )}
  </div>
  <div className="form-group"><label>Order Type *</label><select value={forms.salesOrder.order_type} onChange={(e)=>handleFormChange('salesOrder','order_type',e.target.value)} required><option value="retail">Retail (Use Retail Pricing)</option><option value="wholesale">Wholesale (Use Wholesale Pricing)</option></select></div>
- <div className="form-group"><label>Payment Status *</label><select value={forms.salesOrder.payment_status} onChange={(e)=>handleFormChange('salesOrder','payment_status',e.target.value)} required><option value="unpaid">Unpaid (Generate Invoice)</option><option value="paid">Paid (Generate Receipt)</option></select></div>
+ <div className="form-group"><label>Payment taken now *</label><select value={forms.salesOrder.payment_status} onChange={(e)=>handleFormChange('salesOrder','payment_status',e.target.value)} required><option value="unpaid">None yet — invoice the customer</option><option value="paid">Paid in full — receipt</option><option value="partial">Part payment — receipt for what was received</option></select></div>
+ {(forms.salesOrder.payment_status === 'paid' || forms.salesOrder.payment_status === 'partial') && (
+ <>
+ {forms.salesOrder.payment_status === 'partial' && (
+ <div className="form-group"><label>Amount received *</label><input type="number" min="0" step="0.01" value={forms.salesOrder.amount_received || ''} onChange={(e)=>handleFormChange('salesOrder','amount_received',e.target.value)} placeholder="How much was handed over" required /></div>
+ )}
+ <div className="form-group"><label>How was it paid</label><select value={forms.salesOrder.payment_method || 'cash'} onChange={(e)=>handleFormChange('salesOrder','payment_method',e.target.value)}><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="pos">POS</option><option value="cheque">Cheque</option></select></div>
+ <div className="form-group"><label>Reference</label><input value={forms.salesOrder.payment_reference || ''} onChange={(e)=>handleFormChange('salesOrder','payment_reference',e.target.value)} placeholder="Teller or transfer reference" /></div>
+ </>
+ )}
  <div className="form-group"><label>Required Date</label><input type="date" value={forms.salesOrder.required_date} onChange={(e)=>handleFormChange('salesOrder','required_date',e.target.value)}/></div>
  </div>
  <div className="form-group"><label>Notes</label><textarea rows="2" value={forms.salesOrder.notes} onChange={(e)=>handleFormChange('salesOrder','notes',e.target.value)}/></div>

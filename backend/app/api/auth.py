@@ -5,7 +5,7 @@ from sqlalchemy import select, text
 from app.db import get_session
 from app.models import User, UserSession, AuditLog, RolePermission, UserModuleAccess, user_warehouses, Warehouse
 from sqlalchemy import delete, and_
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from typing import Optional
 from uuid import UUID
 import uuid
@@ -197,6 +197,49 @@ def require_roles(*roles: str):
 
 require_admin = require_roles("admin")
 
+
+def require_module_access(module_key: str, *, allow_roles: tuple = ()):
+    """Admin, a named role, or anybody an admin has granted this module.
+
+    The access grid writes `user_module_access`; this reads it. Before this
+    existed the grid governed only the sidebar, so a granted module opened a
+    screen whose every action answered 403 -- the user could see the work and
+    not do it.
+
+    Absence is not permission: a module with no row stored is refused. The
+    only defaults are admin, and any role named in `allow_roles`.
+
+    Every action reached through this is still recorded by name on the row it
+    writes, and by the audit trail with who, where and when. Widening who may
+    act does not widen who may act anonymously.
+    """
+    async def _guard(
+        user: User = Depends(require_authenticated_user),
+        db: AsyncSession = Depends(get_session),
+    ) -> User:
+        role = (getattr(user, "role", "") or "").lower()
+        if role == "admin" or role in {r.lower() for r in allow_roles}:
+            return user
+
+        granted = (await db.execute(
+            select(UserModuleAccess).where(
+                UserModuleAccess.user_id == user.id,
+                UserModuleAccess.module_key == module_key,
+            )
+        )).scalar_one_or_none()
+
+        if granted is not None and granted.is_granted:
+            return user
+
+        raise HTTPException(
+            status_code=403,
+            detail=(f"You do not have access to {module_key}. An "
+                    f"administrator can grant it under Settings -> Module "
+                    f"Access Control."),
+        )
+
+    return _guard
+
 # Who may see the distributor register and everything hanging off it:
 # territories, applications, sell-through, performance and the command centre.
 #
@@ -385,9 +428,40 @@ async def login(credentials: UserLogin, request: Request, db: AsyncSession = Dep
             "role": user.role,
             "department": user.department,
             "phone": user.phone,
-            "module_access": module_access
+            "module_access": module_access,
+            # Whether this person still has to choose the six-digit PIN
+            # they will use to authorise transactions. Both sign-in routes
+            # report it, because somebody who signs in by phone number has
+            # exactly the same goods to release.
+            "transaction_pin": await _pin_prompt(db, user),
         }
     }
+
+async def _pin_prompt(session, user) -> dict:
+    """What the app needs at sign-in to decide whether to ask for a PIN.
+
+    Never fails a login. Somebody locked out of the app because the PIN
+    table could not be read would be a worse problem than the one this
+    solves.
+    """
+    try:
+        from app.services import transaction_pin
+        st = await transaction_pin.status(session, user=user)
+        # needs_staff_code and the outstanding count must survive the trip:
+        # without them the dialog shows no staff-code field, and for the
+        # shared logins that cover most of this factory that makes the
+        # prompt impossible to satisfy.
+        return {"applies": st["applies"], "is_set": st["is_set"],
+                "must_set": st.get("must_set", False),
+                "must_change": st.get("must_change", False),
+                "linked": st.get("linked", True),
+                "needs_staff_code": st.get("needs_staff_code", False),
+                "staff_without_pin": st.get("staff_without_pin"),
+                "staff_name": st.get("staff_name")}
+    except Exception:  # noqa: BLE001
+        return {"applies": False, "is_set": True, "must_set": False,
+                "must_change": False}
+
 
 # Phone-based Login
 class PhoneLogin(BaseModel):
@@ -504,7 +578,12 @@ async def login_phone(credentials: PhoneLogin, request: Request, db: AsyncSessio
             "role": user.role,
             "department": user.department,
             "phone": user.phone,
-            "module_access": module_access
+            "module_access": module_access,
+            # Whether this person still has to choose the six-digit PIN
+            # they will use to authorise transactions. Both sign-in routes
+            # report it, because somebody who signs in by phone number has
+            # exactly the same goods to release.
+            "transaction_pin": await _pin_prompt(db, user),
         }
     }
 
@@ -855,24 +934,171 @@ async def admin_reset_password(user_id: UUID, db: AsyncSession = Depends(get_ses
 # ======================== MODULE ACCESS MANAGEMENT ========================
 
 ALL_MODULES = [
-    'dashboard', 'staff', 'attendance', 'products', 'rawMaterials',
-    'stockManagement', 'production', 'productionCompletions', 'consumables',
-    'machinesEquipment', 'transfers', 'sales', 'paymentTracking', 'procurement',
-    'logistics', 'marketing', 'hrCustomerCare', 'reports', 'financial',
-    'userManagement', 'settings'
+    # Generated from the sidebar in AppMain.js, in menu order.
+    # A module missing from here cannot be granted to anybody.
+    # Main
+    'dashboard',
+    # Products & Materials
+    'products',
+    'rawMaterials',
+    'stockManagement',
+    # Operations
+    'production',
+    'productionOrders',
+    'productionRuns',
+    'productionTasks',
+    'productionCompletions',
+    'procurement',
+    'machinesEquipment',
+    'consumables',
+    'consumptionAnalytics',
+    'transfers',
+    'receiveTransfers',
+    'damagedTransfers',
+    'returns',
+    # Quality & Regulatory
+    'auditTrail',
+    'qmsReadiness',
+    'sop',
+    'regulatoryCompliance',
+    # Sales & Distribution
+    'sales',
+    'customerOrders',
+    'customers',
+    'customerMerge',
+    'paymentTracking',
+    'paymentReconciliation',
+    'dispatchDesk',
+    'deliveryConfirm',
+    'logistics',
+    'marketing',
+    'clinicalDesk',
+    # Finance
+    'accounting',
+    'distribution',
+    'financial',
+    'profits',
+    'reports',
+    # Operational Funds
+    'wallet',
+    'walletAdmin',
+    'calls',
+    'callTracking',
+    # Distribution Network
+    'inboxConversations',
+    'opportunities',
+    'quotations',
+    'deliveryDesk',
+    'custodyDesk',
+    'endOfDay',
+    'commandCentre',
+    'distributors',
+    'batches',
+    'attention',
+    'recalls',
+    # People
+    'taskDesk',
+    'staff',
+    'staffArchive',
+    'idCards',
+    'hrCustomerCare',
+    'attendance',
+    'salaryPayroll',
+    'payrollRuns',
+    'training',
+    'vatDesk',
+    # Communication
+    'communication',
+    'announcements',
+    'letters',
+    # Administration
+    'userManagement',
+    'settings',
+    'networkWifi',
+    'geomap',
 ]
 
 MODULE_LABELS = {
-    'dashboard': 'Dashboard', 'staff': 'Staff', 'attendance': 'Attendance',
-    'products': 'Products', 'rawMaterials': 'Raw Materials',
-    'stockManagement': 'Stock Management', 'production': 'Production',
-    'productionCompletions': 'Prod. Completions', 'consumables': 'Consumables',
-    'machinesEquipment': 'Machines & Equipment', 'transfers': 'Transfers',
-    'sales': 'Sales', 'paymentTracking': 'Payments & Debt',
-    'procurement': 'Procurement', 'logistics': 'Logistics',
-    'marketing': 'Marketer', 'hrCustomerCare': 'HR / Customer Care',
-    'reports': 'Reports', 'financial': 'Financial',
-    'userManagement': 'User Management', 'settings': 'Settings'
+    # Main
+    'dashboard': 'Dashboard',
+    # Products & Materials
+    'products': 'Products',
+    'rawMaterials': 'Raw Materials',
+    'stockManagement': 'Stock Management',
+    # Operations
+    'production': 'Production',
+    'productionOrders': 'Production Orders',
+    'productionRuns': 'Production Runs',
+    'productionTasks': 'Production Tasks',
+    'productionCompletions': 'Completions',
+    'procurement': 'Procurement',
+    'machinesEquipment': 'Equipment',
+    'consumables': 'Factory Consumables',
+    'consumptionAnalytics': 'Consumption Reports',
+    'transfers': 'Transfers',
+    'receiveTransfers': 'Receive Transfers',
+    'damagedTransfers': 'Damaged Transfers',
+    'returns': 'Returned Products',
+    # Quality & Regulatory
+    'auditTrail': 'Audit Trail',
+    'qmsReadiness': 'QMS Readiness',
+    'sop': 'SOP / GMP',
+    'regulatoryCompliance': 'Regulatory',
+    # Sales & Distribution
+    'sales': 'Sales',
+    'customerOrders': 'Customer Orders',
+    'customers': 'Customers',
+    'customerMerge': 'Duplicate Customers',
+    'paymentTracking': 'Payments & Debt',
+    'paymentReconciliation': 'Payment Reconciliation',
+    'dispatchDesk': 'Dispatch Desk',
+    'deliveryConfirm': 'Confirm Delivery',
+    'logistics': 'Logistics',
+    'marketing': 'Marketing',
+    'clinicalDesk': 'Clinical Information',
+    # Finance
+    'accounting': 'Accounting',
+    'distribution': 'Payment Distribution',
+    'financial': 'Financial',
+    'profits': 'Profits',
+    'reports': 'Reports',
+    # Operational Funds
+    'wallet': 'My Wallet',
+    'walletAdmin': 'Wallet Control',
+    'calls': 'Make a Call',
+    'callTracking': 'Call Tracking',
+    # Distribution Network
+    'inboxConversations': 'Customer Conversations',
+    'opportunities': 'Who to Contact',
+    'quotations': 'Quotations',
+    'deliveryDesk': 'Delivery Desk',
+    'custodyDesk': 'Goods Movement & Receipt',
+    'endOfDay': 'End-of-Day Record',
+    'commandCentre': 'Command Centre',
+    'distributors': 'Distributors & Territories',
+    'batches': 'Batches & Recall',
+    'attention': 'Needs Attention',
+    'recalls': 'Recalls & Complaints',
+    # People
+    'taskDesk': 'Tasks & Requests',
+    'staff': 'Staff',
+    'staffArchive': 'Former Staff',
+    'idCards': 'Staff ID Cards',
+    'hrCustomerCare': 'HR / Customer Care',
+    'attendance': 'Attendance',
+    'salaryPayroll': 'Salary & Payroll',
+    'payrollRuns': 'Processed Payrolls',
+    'training': 'Training Academy',
+    'vatDesk': 'VAT & Tax',
+    # Communication
+    'communication': 'Communication',
+    'announcements': 'Announcements',
+    'letters': 'Letters',
+    # Administration
+    'userManagement': 'User Management',
+    'settings': 'Settings',
+    'networkWifi': 'Network & WiFi',
+    'geomap': 'Geomap',
 }
 
 
@@ -884,6 +1110,36 @@ class ModuleAccessUpdate(BaseModel):
 async def list_all_modules():
     """Return the list of all application modules"""
     return [{"key": k, "label": MODULE_LABELS.get(k, k)} for k in ALL_MODULES]
+
+
+@router.get("/modules/access/me")
+async def get_my_module_access(
+    db: AsyncSession = Depends(get_session),
+    user: User = Depends(require_authenticated_user),
+):
+    """What the CURRENT user is allowed to see.
+
+    Declared before /modules/access/{user_id} so "me" is matched as a literal
+    rather than parsed as a UUID and rejected.
+
+    Authenticated rather than admin: asking what you yourself may open is not
+    a privileged question, and until this existed the answer could only be
+    fetched by an administrator -- so a staff member's menu was whatever their
+    login response happened to say, frozen until they signed in again.
+    """
+    rows = (await db.execute(
+        select(UserModuleAccess).where(UserModuleAccess.user_id == user.id)
+    )).scalars().all()
+    stored = {r.module_key: r.is_granted for r in rows}
+    is_admin = (user.role or "").lower() == "admin"
+    return {
+        "user_id": str(user.id),
+        # Same default as the login response: an admin sees everything, and
+        # anybody else sees the dashboard until told otherwise. A module with
+        # no row is NOT granted -- absence is not permission.
+        "modules": {m: stored.get(m, True if is_admin else (m == "dashboard"))
+                    for m in ALL_MODULES},
+    }
 
 
 @router.get("/modules/access/{user_id}")
@@ -1048,3 +1304,137 @@ async def set_user_warehouse_access(user_id: UUID, body: WarehouseAccessUpdate, 
         await db.rollback()
         raise HTTPException(status_code=500, detail=f"Error updating warehouse access: {str(e)}")
 
+
+
+# ---------------------------------------------------------------------------
+# The transaction PIN
+# ---------------------------------------------------------------------------
+#
+# The staff code says WHO somebody is. It is four digits, unique across the
+# company, and typed into the attendance screen in front of whoever is
+# standing there -- so it cannot also mean "and I agree to this". This is
+# the other half: six digits the person chooses and nobody has watched them
+# type.
+
+class TransactionPinIn(BaseModel):
+    pin: str = Field(..., min_length=6, max_length=6)
+    confirm: str = Field(..., min_length=6, max_length=6)
+    current_pin: Optional[str] = Field(None, min_length=6, max_length=6)
+    # Most staff here have no account of their own. The staff code says
+    # whose PIN is being set when the signed-in account is not linked to
+    # a staff record.
+    staff_code: Optional[str] = Field(None, min_length=3, max_length=12)
+
+
+class PinResetIn(BaseModel):
+    staff_id: uuid.UUID
+    temporary_pin: str = Field(..., min_length=6, max_length=6)
+
+
+def _pin_where(request: Request) -> dict:
+    from app.services.audit import client_ip, device_position
+    pos = device_position(request)
+    return {"lat": pos.get("gps_lat"), "lng": pos.get("gps_lng"),
+            "gps_status": pos.get("gps_status"),
+            "accuracy_m": pos.get("gps_accuracy_m"), "ip": client_ip(request)}
+
+
+@router.get("/transaction-pin/status")
+async def transaction_pin_status(
+        session: AsyncSession = Depends(get_session),
+        user: User = Depends(require_authenticated_user)):
+    """Has this person set theirs yet, and are they locked out of it."""
+    from app.services import transaction_pin
+    return await transaction_pin.status(session, user=user)
+
+
+@router.post("/transaction-pin")
+async def set_transaction_pin(
+        body: TransactionPinIn, request: Request,
+        session: AsyncSession = Depends(get_session),
+        user: User = Depends(require_authenticated_user)):
+    """Set it, or change it. Nobody sets anybody else's here."""
+    from app.services import transaction_pin
+    out = await transaction_pin.set_pin(
+        session, user=user, pin=body.pin, confirm=body.confirm,
+        current_pin=body.current_pin, staff_code=body.staff_code,
+        where=_pin_where(request))
+    await session.commit()
+    return out
+
+
+@router.post("/transaction-pin/reset")
+async def reset_transaction_pin(
+        body: PinResetIn, request: Request,
+        session: AsyncSession = Depends(get_session),
+        admin: User = Depends(require_admin)):
+    """A temporary PIN for somebody who forgot theirs, or has no account.
+
+    Marked must-change: an admin who typed it is somebody who knows it.
+    """
+    from app.services import transaction_pin
+    out = await transaction_pin.admin_reset(
+        session, actor=admin, staff_id=body.staff_id,
+        temporary_pin=body.temporary_pin, where=_pin_where(request))
+    await session.commit()
+    return out
+
+
+@router.post("/transaction-pin/unlock/{staff_id}")
+async def unlock_transaction_pin(
+        staff_id: uuid.UUID, request: Request,
+        session: AsyncSession = Depends(get_session),
+        admin: User = Depends(require_admin)):
+    """Clear a lockout without changing the PIN."""
+    from app.services import transaction_pin
+    out = await transaction_pin.unlock(session, actor=admin,
+                                       staff_id=staff_id,
+                                       where=_pin_where(request))
+    await session.commit()
+    return out
+
+
+@router.get("/transaction-pin/staff")
+async def transaction_pin_roster(
+        session: AsyncSession = Depends(get_session),
+        admin: User = Depends(require_admin)):
+    """Who has set one and who has not — the dispatch backlog.
+
+    Twelve active staff and three logins means most people cannot be
+    prompted at sign-in, so somebody has to be able to SEE who is still
+    missing one before a lorry is waiting.
+    """
+    rows = (await session.execute(text("""
+        SELECT s.id, s.employee_id, s.clock_pin IS NOT NULL AS has_code,
+               COALESCE(s.first_name || ' ' || s.last_name, s.first_name)
+                   AS name,
+               s.position,
+               p.staff_id IS NOT NULL AS has_pin,
+               p.must_change, p.set_at, p.last_used_at, p.locked_until
+          FROM staff s
+          LEFT JOIN staff_transaction_pins p ON p.staff_id = s.id
+         WHERE s.is_active IS NOT FALSE
+         ORDER BY (p.staff_id IS NOT NULL), COALESCE(s.first_name, '')
+    """))).mappings().all()
+    items = [{
+        "staff_id": str(r["id"]), "employee_id": r["employee_id"],
+        "name": r["name"], "position": r["position"],
+        "has_pin": bool(r["has_pin"]), "must_change": bool(r["must_change"]),
+        "set_at": r["set_at"].isoformat() if r["set_at"] else None,
+        "last_used_at": (r["last_used_at"].isoformat()
+                         if r["last_used_at"] else None),
+        "locked": bool(r["locked_until"]),
+    } for r in rows]
+    return {"items": items,
+            "without_pin": len([i for i in items if not i["has_pin"]]),
+            "total": len(items)}
+
+
+@router.get("/transaction-pin/trail")
+async def transaction_pin_trail(
+        staff_id: Optional[uuid.UUID] = None, days: int = 30,
+        session: AsyncSession = Depends(get_session),
+        admin: User = Depends(require_admin)):
+    """Who used a PIN, who got it wrong, and where they were standing."""
+    from app.services import transaction_pin
+    return await transaction_pin.trail(session, staff_id=staff_id, days=days)
