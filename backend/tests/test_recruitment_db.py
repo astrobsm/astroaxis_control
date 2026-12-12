@@ -1647,3 +1647,317 @@ async def test_an_old_bank_with_no_position_still_reaches_everybody(db):
     home = await hiring.candidate_home(db, cand)
     served = [t["bank_id"] for t in home["tests"]]
     assert str(bank_id) in served
+
+
+# ---------------------------------------------------------------------------
+# Editing a position
+#
+# The danger here is not the edit, it is the pair. The advert row and its
+# primary position row hold the same three facts -- title, openings,
+# thresholds -- and screening reads the position row while the share message
+# and a dozen screens read the advert row. Write one and not the other and
+# the advert displays one bar while scoring people against another, with
+# nothing on screen to say so.
+# ---------------------------------------------------------------------------
+
+async def _edit(session, user, opening_id, category, **data):
+    return await svc.update_opening_category(
+        session, opening_id=opening_id, staff_category=category,
+        data=data, user=user)
+
+
+async def _primary_and_opening(session, opening_id):
+    """The pair that must never disagree."""
+    cat = (await session.execute(text(
+        "SELECT title, positions, screen_criteria"
+        "  FROM job_opening_categories"
+        " WHERE opening_id = :o AND is_primary"),
+        {"o": str(opening_id)})).mappings().first()
+    op = (await session.execute(text(
+        "SELECT title, positions, screen_criteria FROM job_openings"
+        " WHERE id = :o"), {"o": str(opening_id)})).mappings().first()
+
+    def norm(row):
+        d = dict(row)
+        if isinstance(d["screen_criteria"], str):
+            import json as _json
+            d["screen_criteria"] = _json.loads(d["screen_criteria"] or "{}")
+        return d
+    return norm(cat), norm(op)
+
+
+@pytest.mark.asyncio
+async def test_a_positions_title_and_openings_can_be_corrected(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "logistics_driver",
+                        title="Driver / Logistics Assistant")
+
+    out = await _edit(db, user, opening_id, "logistics_driver",
+                      title="Delivery Driver (Enugu)", positions=4)
+    assert out["title"] == "Delivery Driver (Enugu)"
+    assert out["positions"] == 4
+    assert out["changed"] == ["positions", "title"]
+
+    rows = {r["staff_category"]: r for r in
+            await svc.list_opening_categories(db, opening_id=opening_id)}
+    assert rows["logistics_driver"]["title"] == "Delivery Driver (Enugu)"
+    assert rows["logistics_driver"]["positions"] == 4
+    # And the other position is untouched.
+    assert rows["accountant"]["title"] == "Accountant"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_touches_only_the_fields_sent(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper",
+                        title="Store Keeper", positions=2,
+                        screen_criteria={"min_years": 2})
+
+    await _edit(db, user, opening_id, "store_keeper", positions=5)
+
+    rows = {r["staff_category"]: r for r in
+            await svc.list_opening_categories(db, opening_id=opening_id)}
+    row = rows["store_keeper"]
+    assert row["positions"] == 5
+    assert row["title"] == "Store Keeper"
+    assert row["screen_criteria"]["min_years"] == 2
+
+
+@pytest.mark.asyncio
+async def test_editing_the_leading_position_writes_the_advert_too(db):
+    """Otherwise the share message names a job the advert no longer offers."""
+    user = await _user(db)
+    opening = await svc.create_opening(db, data={
+        "staff_category": "accountant", "positions": 1,
+        "screen_criteria": {"min_years": 1},
+    }, user=user)
+    opening_id = opening["id"]
+
+    await _edit(db, user, opening_id, "accountant",
+                title="Senior Accountant", positions=2,
+                screen_criteria={"min_years": 6, "min_qualification": "bsc"})
+
+    cat, op = await _primary_and_opening(db, opening_id)
+    assert cat == op
+    assert op["title"] == "Senior Accountant"
+    assert op["positions"] == 2
+    assert op["screen_criteria"]["min_years"] == 6
+
+
+@pytest.mark.asyncio
+async def test_editing_the_advert_writes_its_leading_position_too(db):
+    """The bug this guards is silent and one-sided.
+
+    Screening prefers the position row's thresholds. Before this, editing
+    the advert's own thresholds changed what the advert DISPLAYED and left
+    screening scoring people against the old bar.
+    """
+    user = await _user(db)
+    opening = await svc.create_opening(db, data={
+        "staff_category": "accountant", "positions": 1,
+        "screen_criteria": {"min_years": 1},
+    }, user=user)
+    opening_id = opening["id"]
+
+    await svc.update_opening(db, opening_id=opening_id, user=user, data={
+        "title": "Group Accountant", "positions": 3,
+        "screen_criteria": {"min_years": 7},
+    })
+
+    cat, op = await _primary_and_opening(db, opening_id)
+    assert cat == op
+    assert cat["title"] == "Group Accountant"
+    assert cat["positions"] == 3
+    assert cat["screen_criteria"]["min_years"] == 7
+
+
+@pytest.mark.asyncio
+async def test_an_edited_threshold_is_what_the_next_applicant_meets(db):
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "logistics_driver",
+                        screen_criteria={"min_years": 2})
+    await _edit(db, user, opening_id, "logistics_driver",
+                screen_criteria={"min_years": 9})
+
+    await _apply(db, token, name="Tobe Uba", phone="08055551001",
+                 staff_category="logistics_driver", years_experience=3)
+    await svc.screen_opening(db, opening_id=opening_id, user=user)
+
+    flags = (await db.execute(text(
+        "SELECT screen_flags FROM job_applications"
+        " WHERE full_name = 'Tobe Uba'"))).scalar()
+    if isinstance(flags, str):
+        import json as _json
+        flags = _json.loads(flags)
+    years = [c for c in flags if c.get("check") == "experience"]
+    assert years and years[0]["required"] == 9
+
+
+@pytest.mark.asyncio
+async def test_an_edit_does_not_rescore_anybody_but_says_how_many(db):
+    """A score is a record of a judgement made at a time, not a formula.
+
+    Silently rewriting it would change a decision somebody may already have
+    acted on. So the old score stands, and the answer says how many stand,
+    for the screen to report rather than imply a recalculation.
+    """
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper",
+                        screen_criteria={"min_years": 1})
+    await _apply(db, token, name="Amaka Ude", phone="08055551002",
+                 staff_category="store_keeper", years_experience=4)
+    await svc.screen_opening(db, opening_id=opening_id, user=user)
+
+    before = (await db.execute(text(
+        "SELECT screen_score FROM job_applications"
+        " WHERE full_name = 'Amaka Ude'"))).scalar()
+    assert before is not None
+
+    out = await _edit(db, user, opening_id, "store_keeper",
+                      screen_criteria={"min_years": 20})
+    assert out["already_screened"] == 1
+
+    after = (await db.execute(text(
+        "SELECT screen_score FROM job_applications"
+        " WHERE full_name = 'Amaka Ude'"))).scalar()
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_clearing_a_positions_thresholds_falls_back_to_the_adverts(db):
+    """An empty set is a real answer: use the advert's own."""
+    user = await _user(db)
+    opening = await svc.create_opening(db, data={
+        "staff_category": "accountant",
+        "screen_criteria": {"min_years": 4},
+    }, user=user)
+    opening_id = opening["id"]
+    published = await svc.publish_opening(
+        db, opening_id=opening_id, user=user)
+    await _add_category(db, user, opening_id, "store_keeper",
+                        screen_criteria={"min_years": 11})
+    await _edit(db, user, opening_id, "store_keeper", screen_criteria={})
+
+    await _apply(db, _token(published["link"]), name="Ozioma Nkem",
+                 phone="08055551003", staff_category="store_keeper",
+                 years_experience=2)
+    await svc.screen_opening(db, opening_id=opening_id, user=user)
+
+    flags = (await db.execute(text(
+        "SELECT screen_flags FROM job_applications"
+        " WHERE full_name = 'Ozioma Nkem'"))).scalar()
+    if isinstance(flags, str):
+        import json as _json
+        flags = _json.loads(flags)
+    years = [c for c in flags if c.get("check") == "experience"]
+    assert years and years[0]["required"] == 4
+
+
+@pytest.mark.asyncio
+async def test_a_positions_category_cannot_be_edited_into_another(db):
+    """That is a different position, not a corrected one."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+
+    with pytest.raises(ValueError) as refused:
+        await _edit(db, user, opening_id, "store_keeper",
+                    staff_category="logistics_driver")
+    assert "cannot be changed" in str(refused.value)
+
+    rows = await svc.list_opening_categories(db, opening_id=opening_id)
+    assert sorted(r["staff_category"] for r in rows) == [
+        "accountant", "store_keeper"]
+
+
+@pytest.mark.asyncio
+async def test_an_edit_cannot_blank_a_job_title(db):
+    """Blank means "use the category name", the same promise the form makes."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper",
+                        title="Stores Officer")
+
+    await _edit(db, user, opening_id, "store_keeper", title="   ")
+    rows = {r["staff_category"]: r for r in
+            await svc.list_opening_categories(db, opening_id=opening_id)}
+    assert rows["store_keeper"]["title"] == "Store keeper"
+
+    with pytest.raises(ValueError) as refused:
+        await _edit(db, user, opening_id, "store_keeper", title="QC")
+    assert "three characters" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_position_not_on_the_advert_cannot_be_edited(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    with pytest.raises(LookupError):
+        await _edit(db, user, opening_id, "logistics_driver", positions=2)
+
+
+@pytest.mark.asyncio
+async def test_an_edit_with_nothing_in_it_changes_nothing(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    out = await _edit(db, user, opening_id, "accountant")
+    assert out == {"ok": True, "changed": 0}
+
+
+@pytest.mark.asyncio
+async def test_editing_a_position_is_on_the_record(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+    await _edit(db, user, opening_id, "store_keeper", positions=3)
+
+    row = (await db.execute(text(
+        "SELECT actor_label, detail FROM recruitment_events"
+        " WHERE opening_id = :o AND event_type = 'opening_category_updated'"),
+        {"o": str(opening_id)})).mappings().first()
+    assert row is not None
+    assert row["actor_label"] == "Ada Admin"
+    detail = row["detail"]
+    if isinstance(detail, str):
+        import json as _json
+        detail = _json.loads(detail)
+    assert detail["category"] == "store_keeper"
+    assert detail["fields"] == ["positions"]
+
+
+@pytest.mark.asyncio
+async def test_an_edit_does_not_change_the_published_link(db):
+    """The same promise as adding a position, and for the same reason."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    before = (await db.execute(text(
+        "SELECT apply_token_lookup FROM job_openings WHERE id = :i"),
+        {"i": str(opening_id)})).scalar()
+
+    await _edit(db, user, opening_id, "accountant", title="Chief Accountant",
+                positions=2)
+
+    after = (await db.execute(text(
+        "SELECT apply_token_lookup FROM job_openings WHERE id = :i"),
+        {"i": str(opening_id)})).scalar()
+    assert after == before
+    resolved = await svc.resolve_apply_token(db, token)
+    assert resolved["title"] == "Chief Accountant"
+
+
+@pytest.mark.asyncio
+async def test_an_edited_openings_count_reaches_the_public_page(db):
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper", positions=1)
+    await _edit(db, user, opening_id, "store_keeper", positions=6,
+                title="Stores Officer")
+
+    resolved = await svc.resolve_apply_token(db, token)
+    offered = {p["staff_category"]: p for p in resolved["positions_offered"]}
+    assert offered["store_keeper"]["positions"] == 6
+    assert offered["store_keeper"]["title"] == "Stores Officer"

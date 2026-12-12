@@ -406,6 +406,160 @@ async def add_opening_category(session: AsyncSession, *, opening_id,
     return written
 
 
+async def update_opening_category(session: AsyncSession, *, opening_id,
+                                  staff_category: str, data: dict, user,
+                                  where: Optional[dict] = None) -> dict:
+    """Change the title, the number of openings or the thresholds of one
+    position. Partial: only the keys given are touched.
+
+    THE CATEGORY ITSELF CANNOT BE CHANGED HERE
+    Turning a store keeper into a driver is not an edit, it is a different
+    position: the thresholds, the written paper and anybody who already
+    applied all belong to the old one. Remove it and add the other, which
+    the server refuses once somebody has applied -- and that refusal is the
+    point.
+
+    THE PRIMARY ROW AND job_openings ARE KEPT IN STEP
+    The advert's own title, positions and screen_criteria mirror its primary
+    category. If only one of the pair were written, screening would use the
+    stale half -- silently, because both halves look perfectly valid. So an
+    edit to the primary position writes both, and `update_opening` writes
+    both from the other direction.
+
+    WHAT THIS DOES NOT DO
+    It does not re-score anybody already screened. `screen_opening` screens
+    applications still at 'received', by design -- a score is a record of a
+    judgement made at a time, not a live formula. The caller is told how
+    many applications are already screened against the old thresholds so it
+    can say so rather than imply a silent recalculation.
+    """
+    row = (await session.execute(text(
+        "SELECT id, is_primary, title, positions, screen_criteria"
+        "  FROM job_opening_categories"
+        " WHERE opening_id = :o AND staff_category = :cat"),
+        {"o": str(opening_id), "cat": staff_category})).mappings().first()
+    if not row:
+        raise LookupError("That position is not on this advert.")
+
+    if "staff_category" in data and (data["staff_category"] or
+                                     staff_category) != staff_category:
+        raise ValueError(
+            "A position's category cannot be changed. Remove this position "
+            "and add the other one -- which is refused once somebody has "
+            "applied for it, and that is deliberate.")
+
+    sets, params = [], {"i": str(row["id"])}
+    changed = []
+
+    if "title" in data:
+        title = (data.get("title") or "").strip() or STAFF_CATEGORIES[
+            staff_category]
+        if len(title) < 3:
+            raise ValueError("A job title needs at least three characters.")
+        sets.append("title = :title")
+        params["title"] = title
+        changed.append("title")
+    if "positions" in data:
+        try:
+            positions = int(data.get("positions") or 1)
+        except (TypeError, ValueError):
+            raise ValueError("The number of openings must be a whole number.")
+        if positions < 1:
+            raise ValueError("A position needs at least one opening.")
+        sets.append("positions = :pos")
+        params["pos"] = positions
+        changed.append("positions")
+    if "screen_criteria" in data:
+        # An empty set is a real answer on a non-primary position: it means
+        # "use the advert's own thresholds", which is how a position added
+        # without thresholds has always behaved.
+        sets.append("screen_criteria = CAST(:crit AS JSONB)")
+        params["crit"] = json.dumps(
+            clean_screen_criteria(data.get("screen_criteria")))
+        changed.append("screen_criteria")
+
+    if not sets:
+        return {"ok": True, "changed": 0}
+
+    await session.execute(text(
+        "UPDATE job_opening_categories SET " + ", ".join(sets)
+        + " WHERE id = :i"), params)
+
+    if row["is_primary"]:
+        await _mirror_primary_onto_opening(
+            session, opening_id=opening_id, staff_category=staff_category)
+
+    screened = (await session.execute(text(
+        "SELECT count(*) FROM job_applications"
+        " WHERE opening_id = :o AND staff_category = :cat"
+        "   AND screen_score IS NOT NULL"),
+        {"o": str(opening_id), "cat": staff_category})).scalar() or 0
+
+    await log_event(session, event_type="opening_category_updated", actor=user,
+                    opening_id=opening_id, where=where,
+                    detail={"category": staff_category,
+                            "fields": sorted(changed),
+                            "already_screened": int(screened)})
+    await session.commit()
+
+    updated = (await session.execute(text(
+        "SELECT id, staff_category, title, positions, screen_criteria,"
+        "       is_primary FROM job_opening_categories WHERE id = :i"),
+        {"i": str(row["id"])})).mappings().first()
+    out = dict(updated)
+    out["category_label"] = STAFF_CATEGORIES.get(staff_category,
+                                                 staff_category)
+    out["changed"] = sorted(changed)
+    # So the screen can say "four applications were already screened against
+    # the old thresholds and keep their scores" instead of implying that
+    # editing a threshold rescored them.
+    out["already_screened"] = int(screened)
+    return out
+
+
+async def _mirror_primary_onto_opening(session: AsyncSession, *, opening_id,
+                                       staff_category: str) -> None:
+    """Copy the primary position's title, openings and thresholds onto the
+    advert row, so the pair cannot disagree.
+
+    job_openings.title is what the share message names and what a dozen
+    other screens read; the primary category row is what screening reads.
+    Two sources for one fact is a bug waiting for the day somebody writes
+    only one of them.
+    """
+    await session.execute(text("""
+        UPDATE job_openings o
+           SET title = c.title,
+               positions = c.positions,
+               screen_criteria = c.screen_criteria
+          FROM job_opening_categories c
+         WHERE c.opening_id = o.id
+           AND c.staff_category = :cat
+           AND c.is_primary
+           AND o.id = :o
+    """), {"o": str(opening_id), "cat": staff_category})
+
+
+async def _mirror_opening_onto_primary(session: AsyncSession, *,
+                                       opening_id) -> None:
+    """The same, from the other direction, after the advert itself is edited.
+
+    Without this, editing the advert's title or thresholds left the primary
+    category row holding the old values -- and screening prefers the
+    category row, so the advert would have displayed the new bar and scored
+    people against the old one.
+    """
+    await session.execute(text("""
+        UPDATE job_opening_categories c
+           SET title = o.title,
+               positions = COALESCE(o.positions, c.positions),
+               screen_criteria = COALESCE(o.screen_criteria, c.screen_criteria)
+          FROM job_openings o
+         WHERE o.id = c.opening_id
+           AND c.is_primary
+           AND c.opening_id = :o
+    """), {"o": str(opening_id)})
+
 async def remove_opening_category(session: AsyncSession, *, opening_id,
                                   staff_category: str, user,
                                   where: Optional[dict] = None) -> dict:
@@ -598,6 +752,12 @@ async def update_opening(session: AsyncSession, *, opening_id, data: dict,
         return {"ok": True, "changed": 0}
     await session.execute(text(
         f"UPDATE job_openings SET {', '.join(sets)} WHERE id = :i"), params)
+    # The primary position row mirrors the advert's title, openings and
+    # thresholds. Writing only job_openings left the category row holding
+    # the old values -- and screening prefers the category row, so the
+    # advert would show the new bar and score people against the old one.
+    if {"title", "positions", "screen_criteria"} & set(data):
+        await _mirror_opening_onto_primary(session, opening_id=opening_id)
     await log_event(session, event_type="opening_updated", actor=user,
                     opening_id=opening_id, where=where,
                     detail={"fields": sorted(set(data) & set(allowed))})

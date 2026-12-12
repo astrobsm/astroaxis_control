@@ -115,6 +115,19 @@ class OpeningCategoryIn(BaseModel):
     screen_criteria: Optional[dict] = None
 
 
+class OpeningCategoryPatch(BaseModel):
+    """Only the fields sent are changed.
+
+    `staff_category` is absent on purpose: turning a store keeper into a
+    driver is not an edit. The thresholds, the written paper and anybody who
+    already applied all belong to the old position, so that is a remove and
+    an add -- which the server refuses once somebody has applied.
+    """
+    title: Optional[str] = Field(None, max_length=200)
+    positions: Optional[int] = Field(None, ge=1, le=99)
+    screen_criteria: Optional[dict] = None
+
+
 class OpeningPatch(BaseModel):
     title: Optional[str] = None
     department: Optional[str] = None
@@ -348,6 +361,30 @@ async def add_opening_category(opening_id: UUID, body: OpeningCategoryIn,
         return await svc.add_opening_category(
             session, opening_id=opening_id, data=body.model_dump(),
             user=user, where=_where(request))
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.patch("/openings/{opening_id}/categories/{staff_category}")
+async def update_opening_category(opening_id: UUID, staff_category: str,
+                                  body: OpeningCategoryPatch, request: Request,
+                                  session: AsyncSession = Depends(get_session),
+                                  user: User = Depends(may_recruit)):
+    """Change a position's title, number of openings or thresholds.
+
+    Allowed on the position the advert leads with as well, and that writes
+    the advert row too -- the pair mirror each other, and two sources for
+    one fact is a bug waiting for the day somebody writes only one.
+
+    It does NOT re-score anybody already screened. The answer carries
+    `already_screened` so the screen can say so plainly rather than imply a
+    silent recalculation.
+    """
+    try:
+        return await svc.update_opening_category(
+            session, opening_id=opening_id, staff_category=staff_category,
+            data=body.model_dump(exclude_unset=True), user=user,
+            where=_where(request))
     except Exception as exc:
         raise _bad(exc)
 

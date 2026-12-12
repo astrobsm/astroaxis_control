@@ -681,6 +681,13 @@ function PositionsPanel({ opening, categories, qualifications, act, busy,
   onChanged }) {
   const rows = Array.isArray(opening.categories) ? opening.categories : [];
   const [adding, setAdding] = useState(false);
+  // The row open in the dialog, or null. Editing and adding share one
+  // dialog, because they are the same five fields and two dialogs drift.
+  const [editing, setEditing] = useState(null);
+  // What the server reported after the last edit: how many applications
+  // were already screened against the old thresholds. Their scores stand,
+  // and saying so beats letting somebody assume a recalculation happened.
+  const [editNote, setEditNote] = useState('');
   const taken = rows.map((r) => r.staff_category);
   const available = (Array.isArray(categories) ? categories : [])
     .filter((c) => taken.indexOf(c.key) === -1);
@@ -716,22 +723,27 @@ function PositionsPanel({ opening, categories, qualifications, act, busy,
           if (c.key === 'cat') return r.category_label || r.staff_category;
           if (c.key === 'n') return r.positions;
           if (c.key === 'bar') return <CriteriaSummary crit={r.screen_criteria} />;
-          if (r.is_primary) {
-            return (
-              <span style={{ fontSize: 12, color: color.textSecondary }}>
-                close the advert instead
-              </span>
-            );
-          }
           return (
-            <Btn size="sm" variant="danger" disabled={busy} onClick={async () => {
-              const ok = await act(
-                () => del(`/openings/${opening.id}/categories/${encodeURIComponent(r.staff_category)}`),
-                'Position removed. The link still works for the rest.');
-              if (ok) onChanged();
-            }}>
-              Remove
-            </Btn>
+            <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <Btn size="sm" variant="secondary" disabled={busy}
+                onClick={() => { setEditNote(''); setEditing(r); }}>
+                Edit
+              </Btn>
+              {r.is_primary ? (
+                <span style={{ fontSize: 12, color: color.textSecondary, alignSelf: 'center' }}>
+                  close the advert to drop it
+                </span>
+              ) : (
+                <Btn size="sm" variant="danger" disabled={busy} onClick={async () => {
+                  const ok = await act(
+                    () => del(`/openings/${opening.id}/categories/${encodeURIComponent(r.staff_category)}`),
+                    'Position removed. The link still works for the rest.');
+                  if (ok) onChanged();
+                }}>
+                  Remove
+                </Btn>
+              )}
+            </div>
           );
         }} />
 
@@ -762,8 +774,16 @@ function PositionsPanel({ opening, categories, qualifications, act, busy,
         </div>
       )}
 
+      {editNote && (
+        <div style={{ marginTop: space(1) }}>
+          <Banner tone="warning" title="Already-screened applications keep their scores">
+            {editNote}
+          </Banner>
+        </div>
+      )}
+
       {adding && (
-        <AddPosition
+        <PositionDialog
           categories={available}
           qualifications={qualifications}
           busy={busy}
@@ -773,6 +793,34 @@ function PositionsPanel({ opening, categories, qualifications, act, busy,
               () => post(`/openings/${opening.id}/categories`, data),
               'Position added. The existing link now offers it too.');
             if (out) { setAdding(false); onChanged(); }
+          }} />
+      )}
+
+      {editing && (
+        <PositionDialog
+          existing={editing}
+          qualifications={qualifications}
+          busy={busy}
+          onClose={() => setEditing(null)}
+          onSave={async (data) => {
+            const out = await act(
+              () => patch(
+                `/openings/${opening.id}/categories/${encodeURIComponent(editing.staff_category)}`,
+                data),
+              'Position updated. The link is unchanged.');
+            if (out) {
+              setEditing(null);
+              if (out.already_screened > 0) {
+                setEditNote(
+                  `${out.already_screened} application(s) for this position `
+                  + 'were already screened against the old thresholds. Their '
+                  + 'scores stand -- a score records a judgement made at a '
+                  + 'time, and rewriting it would change a decision somebody '
+                  + 'may already have acted on. Only applications still '
+                  + 'waiting to be screened will meet the new bar.');
+              }
+              onChanged();
+            }
           }} />
       )}
     </div>
@@ -798,10 +846,28 @@ function CriteriaSummary({ crit }) {
   return <span style={{ fontSize: 12.5 }}>{bits.join(' - ')}</span>;
 }
 
-function AddPosition({ categories, qualifications, busy, onClose, onSave }) {
-  const [f, setF] = useState({
+/**
+ * Add a position, or edit one. The same five fields either way, so the same
+ * dialog: two components holding one form drift, and the day they drift is
+ * the day the edit form stops offering a field the add form has.
+ *
+ * In edit mode the CATEGORY is fixed and shown rather than offered. Turning
+ * a store keeper into a driver is not an edit -- the thresholds, the written
+ * paper and anybody who already applied all belong to the old position --
+ * so that is a remove and an add, and the server refuses the remove once
+ * somebody has applied.
+ */
+function PositionDialog({ existing, categories, qualifications, busy,
+  onClose, onSave }) {
+  const isEdit = !!existing;
+  const [f, setF] = useState(() => (existing ? {
+    staff_category: existing.staff_category,
+    title: existing.title || '',
+    positions: existing.positions || 1,
+    screen_criteria: existing.screen_criteria || {},
+  } : {
     staff_category: '', title: '', positions: 1, screen_criteria: {},
-  });
+  }));
   const applied = useRef(null);
   const [profileNote, setProfileNote] = useState('');
   const [profileBusy, setProfileBusy] = useState(false);
@@ -836,23 +902,44 @@ function AddPosition({ categories, qualifications, busy, onClose, onSave }) {
   };
 
   return (
-    <Modal title="Add a position to this advert" onClose={onClose} wide>
+    <Modal
+      title={isEdit
+        ? `Edit ${existing.title || existing.category_label}`
+        : 'Add a position to this advert'}
+      onClose={onClose} wide>
       <Banner tone="info" title="The link does not change">
-        The application link already sent out keeps working and starts
-        offering this position straight away. Nothing is reissued, so nobody
-        holding the link loses it.
+        The application link already sent out keeps working either way.
+        Nothing is reissued, so nobody holding the link loses it.
       </Banner>
 
+      {isEdit && existing.is_primary && (
+        <Banner tone="warning" title="This is the position the advert leads with">
+          Its title and number of openings are the advert&rsquo;s own, so
+          changing them here changes the advert itself. The message already
+          sent out is not rewritten &mdash; it is in people&rsquo;s phones
+          and cannot be recalled.
+        </Banner>
+      )}
+
       <Row>
-        <Fld label="Category of staff needed" required>
-          <select style={input} value={f.staff_category}
-            onChange={(e) => chooseCategory(e.target.value)}>
-            <option value="">Select...</option>
-            {categories.map((c) => (
-              <option key={c.key} value={c.key}>{c.label}</option>
-            ))}
-          </select>
-        </Fld>
+        {isEdit ? (
+          <Fld label="Category of staff needed"
+            hint="A position's category cannot be changed. Remove it and add the other one instead.">
+            <input style={{ ...input, background: color.surfaceSubtle || '#F1F5F9' }}
+              readOnly
+              value={existing.category_label || existing.staff_category} />
+          </Fld>
+        ) : (
+          <Fld label="Category of staff needed" required>
+            <select style={input} value={f.staff_category}
+              onChange={(e) => chooseCategory(e.target.value)}>
+              <option value="">Select...</option>
+              {(categories || []).map((c) => (
+                <option key={c.key} value={c.key}>{c.label}</option>
+              ))}
+            </select>
+          </Fld>
+        )}
         <Fld label="Job title" hint="Left blank, the category name is used.">
           <input style={input} value={f.title || ''} onChange={set('title')} />
         </Fld>
@@ -918,13 +1005,18 @@ function AddPosition({ categories, qualifications, busy, onClose, onSave }) {
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
         <Btn disabled={busy || !f.staff_category}
-          onClick={() => onSave({
-            staff_category: f.staff_category,
-            title: (f.title || '').trim() || undefined,
-            positions: Math.max(1, Number(f.positions) || 1),
-            screen_criteria: f.screen_criteria || {},
-          })}>
-          Add this position
+          onClick={() => {
+            const payload = {
+              title: (f.title || '').trim() || undefined,
+              positions: Math.max(1, Number(f.positions) || 1),
+              screen_criteria: f.screen_criteria || {},
+            };
+            // The category is the address of the row being edited, not a
+            // field of it, so it is sent only when creating.
+            if (!isEdit) payload.staff_category = f.staff_category;
+            onSave(payload);
+          }}>
+          {isEdit ? 'Save this position' : 'Add this position'}
         </Btn>
       </div>
     </Modal>
