@@ -527,7 +527,11 @@ async def list_cards(session: AsyncSession, *, staff_id=None,
                c.revoked_reason, c.print_count, c.last_printed_at,
                c.replaces_id,
                (c.photo IS NOT NULL) AS has_photo,
-               s.employee_id, s.is_active
+               s.employee_id, s.is_active,
+               -- What this card would print as its contact if printed
+               -- now: the live staff phone, or the copy taken at issue.
+               COALESCE(NULLIF(TRIM(s.phone), ''),
+                        NULLIF(TRIM(c.contact), '')) AS contact
         FROM staff_id_cards c
         JOIN staff s ON s.id = c.staff_id
         WHERE (CAST(:s AS uuid) IS NULL OR c.staff_id = CAST(:s AS uuid))
@@ -537,6 +541,15 @@ async def list_cards(session: AsyncSession, *, staff_id=None,
     for r in rows:
         d = dict(r)
         d["status"] = _status(d)
+        # Said plainly, because a card is printed on plastic and handed
+        # over: finding out afterwards is finding out too late.
+        d["has_contact"] = bool(d.get("contact"))
+        if not d["has_contact"]:
+            d["contact_note"] = (
+                "No phone number is on this person's staff record, so this "
+                "card will print with no contact. Add their phone and print "
+                "again -- the card does not need reissuing, and reissuing "
+                "would stop the QR on any copy already in their wallet.")
         if status and d["status"] != status:
             continue
         out.append(d)

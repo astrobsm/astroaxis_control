@@ -327,10 +327,27 @@ async def revoke(card_id: UUID, body: RevokeIn,
 # ---------------------------------------------------------------------------
 
 async def _card_for_render(session: AsyncSession, card_id) -> dict:
+    """The card as it should print TODAY.
+
+    The contact number comes from the staff record as it stands now, not
+    from the copy taken when the card was issued. Nine of fourteen staff
+    had no phone recorded when their card was made; adding the number
+    afterwards has to be enough to fix the card, because the alternative
+    is reissuing -- and reissuing derives a new QR token, so every printed
+    card already in a wallet would start answering "not valid" at the gate
+    over a phone number.
+
+    The stored value is the fallback, so a card for somebody since removed
+    from the staff list still prints what it always printed.
+    """
     row = (await session.execute(text("""
-        SELECT id, staff_no, full_name, role_label, band, band_label,
-               contact, photo, expires_on, revoked_at
-        FROM staff_id_cards WHERE id = :i
+        SELECT c.id, c.staff_no, c.full_name, c.role_label, c.band,
+               c.band_label, c.photo, c.expires_on, c.revoked_at,
+               COALESCE(NULLIF(TRIM(s.phone), ''),
+                        NULLIF(TRIM(c.contact), '')) AS contact
+        FROM staff_id_cards c
+        LEFT JOIN staff s ON s.id = c.staff_id
+        WHERE c.id = :i
     """), {"i": str(card_id)})).mappings().first()
     if not row:
         raise LookupError("That card does not exist.")

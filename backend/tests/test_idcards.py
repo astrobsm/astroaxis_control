@@ -529,3 +529,135 @@ async def test_the_roster_says_what_is_missing(db):
     assert rows[str(carded)]["has_photo"] is True
     assert rows[str(no_photo)]["card_status"] == "none"
     assert rows[str(no_photo)]["has_photo"] is False
+
+
+# ---------------------------------------------------------------------------
+# The contact number on the card
+#
+# The card printed "Contact: -" for a real supervisor because his staff
+# record had no phone when the card was issued -- and nine of fourteen
+# staff were in the same position. The number was copied onto the card at
+# issue time, so adding it afterwards changed nothing.
+#
+# The only way to pick it up was to reissue, which derives a NEW QR token
+# and revokes the live card: every printed copy already in a wallet starts
+# answering "not valid" at the gate. Nobody should break a working ID card
+# to correct a phone number, so the card prints the live one.
+# ---------------------------------------------------------------------------
+
+async def _printed_contact(session, card_id):
+    """What the PDF path would put on the card, without rendering a PDF."""
+    from app.api.idcards import _card_for_render
+    card = await _card_for_render(session, card_id)
+    return card["contact"]
+
+
+@pytest.mark.asyncio
+async def test_a_phone_added_after_the_card_was_issued_still_prints(db):
+    admin = await _admin(db)
+    await _use_test_prefix(db)
+    sid = await _person(db, phone=None)
+
+    out = await svc.issue_card(db, staff_id=sid, user=admin, grp="PRD")
+    card_id = out["card_id"]
+    # Issued with nothing, exactly as the live card was.
+    assert await _printed_contact(db, card_id) is None
+    stored = (await db.execute(text(
+        "SELECT contact FROM staff_id_cards WHERE id = :i"),
+        {"i": str(card_id)})).scalar()
+    assert stored is None
+
+    token_before = (await db.execute(text(
+        "SELECT token_hash FROM staff_id_cards WHERE id = :i"),
+        {"i": str(card_id)})).scalar()
+
+    await db.execute(text("UPDATE staff SET phone = :p WHERE id = :i"),
+                     {"p": "08031234567", "i": str(sid)})
+    await db.commit()
+
+    # Printing now carries the number, with no reissue.
+    assert await _printed_contact(db, card_id) == "08031234567"
+
+    # And the card is the same card: same row, same QR, still live.
+    after = (await db.execute(text(
+        "SELECT token_hash, revoked_at FROM staff_id_cards WHERE id = :i"),
+        {"i": str(card_id)})).mappings().first()
+    assert after["token_hash"] == token_before
+    assert after["revoked_at"] is None
+    cards = (await db.execute(text(
+        "SELECT count(*) FROM staff_id_cards WHERE staff_id = :s"),
+        {"s": str(sid)})).scalar()
+    assert cards == 1, "correcting a phone must not mint a second card"
+
+
+@pytest.mark.asyncio
+async def test_a_changed_phone_prints_without_reissuing(db):
+    admin = await _admin(db)
+    await _use_test_prefix(db)
+    sid = await _person(db, phone="08011111111")
+    out = await svc.issue_card(db, staff_id=sid, user=admin, grp="PRD")
+
+    assert await _printed_contact(db, out["card_id"]) == "08011111111"
+    await db.execute(text("UPDATE staff SET phone = :p WHERE id = :i"),
+                     {"p": "08099999999", "i": str(sid)})
+    await db.commit()
+    assert await _printed_contact(db, out["card_id"]) == "08099999999"
+
+
+@pytest.mark.asyncio
+async def test_a_blank_phone_falls_back_to_what_the_card_was_issued_with(db):
+    """A card for somebody since removed must print what it always did."""
+    admin = await _admin(db)
+    await _use_test_prefix(db)
+    sid = await _person(db, phone="08011111111")
+    out = await svc.issue_card(db, staff_id=sid, user=admin, grp="PRD")
+
+    # The staff record is blanked -- somebody clears the field, or the
+    # person leaves. The card in the wallet does not change its mind.
+    await db.execute(text("UPDATE staff SET phone = '' WHERE id = :i"),
+                     {"i": str(sid)})
+    await db.commit()
+    assert await _printed_contact(db, out["card_id"]) == "08011111111"
+
+
+@pytest.mark.asyncio
+async def test_whitespace_is_not_a_phone_number(db):
+    admin = await _admin(db)
+    await _use_test_prefix(db)
+    sid = await _person(db, phone=None)
+    out = await svc.issue_card(db, staff_id=sid, user=admin, grp="PRD")
+
+    await db.execute(text("UPDATE staff SET phone = '   ' WHERE id = :i"),
+                     {"i": str(sid)})
+    await db.commit()
+    # Otherwise the card prints three spaces and the screen reports a
+    # contact that is not there.
+    assert await _printed_contact(db, out["card_id"]) is None
+
+    rows = await svc.list_cards(db, staff_id=sid)
+    assert rows[0]["has_contact"] is False
+
+
+@pytest.mark.asyncio
+async def test_the_list_says_which_cards_would_print_without_a_number(db):
+    """Said before printing, because a card is plastic and handed over."""
+    admin = await _admin(db)
+    await _use_test_prefix(db)
+    has = await _person(db, first="Ngozi", phone="08022222222")
+    hasnt = await _person(db, first="Emeka", phone=None)
+    await svc.issue_card(db, staff_id=has, user=admin, grp="PRD")
+    await svc.issue_card(db, staff_id=hasnt, user=admin, grp="PRD")
+
+    rows = {r["full_name"]: r for r in await svc.list_cards(db)}
+    good = rows["Ngozi Test"]
+    assert good["has_contact"] is True
+    assert good["contact"] == "08022222222"
+    assert "contact_note" not in good
+
+    bad = rows["Emeka Test"]
+    assert bad["has_contact"] is False
+    assert bad["contact"] is None
+    # The note must say the fix, and must say NOT to reissue -- reissuing
+    # is the obvious move and it is the wrong one.
+    assert "Add their phone" in bad["contact_note"]
+    assert "does not need reissuing" in bad["contact_note"]

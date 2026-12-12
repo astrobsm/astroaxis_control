@@ -213,6 +213,17 @@ export default function IdCards({ notify, currentUser }) {
               } finally { setBusy(false); }
             }}>Print sheet ({chosen.length})</Btn>
           )}>Issued cards</SectionTitle>
+          {cards && cards.some((r) => !r.has_contact) && (
+            <Banner tone="warning"
+              title={`${cards.filter((r) => !r.has_contact).length} card(s) `
+                + 'would print with no contact number'}>
+              Those staff have no phone on their record, so the card prints
+              a dash where the number goes. Add the phone on the staff
+              record and print again &mdash; the card does <strong>not</strong>
+              {' '}need reissuing, and reissuing would mint a new QR and stop
+              any copy already in their wallet from verifying.
+            </Banner>
+          )}
           {!cards ? <Skeleton h={160} /> : (
             <DataTable
               cols={[
@@ -220,6 +231,7 @@ export default function IdCards({ notify, currentUser }) {
                 { key: 'staff_no', label: 'Staff ID' },
                 { key: 'full_name', label: 'Name' },
                 { key: 'role_label', label: 'Role' },
+                { key: 'contact', label: 'Contact' },
                 { key: 'status', label: 'Status' },
                 { key: 'expires_on', label: 'Expires' },
                 { key: 'do', label: '', align: 'right' },
@@ -230,6 +242,16 @@ export default function IdCards({ notify, currentUser }) {
                 if (c.key === 'pick') return (
                   <input type="checkbox" checked={!!picked[r.id]} disabled={r.status !== 'valid'}
                     onChange={(e) => setPicked({ ...picked, [r.id]: e.target.checked })} />
+                );
+                if (c.key === 'contact') return (
+                  r.has_contact
+                    ? <span style={{ fontSize: 13 }}>{r.contact}</span>
+                    : (
+                      <span title={r.contact_note}
+                        style={{ fontSize: 12.5, color: color.warning }}>
+                        none on file
+                      </span>
+                    )
                 );
                 if (c.key === 'status') return (
                   <div>
