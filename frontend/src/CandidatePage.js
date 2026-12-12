@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  FEE_LINE, Field, Notice, Pill, PrimaryButton, PublicShell, SecondaryButton,
+  FEE_LINE, Notice, Pill, PrimaryButton, PublicShell, SecondaryButton,
   publicGet, publicPost,
 } from './ui/publicKit';
+import { OfferFlow } from './OfferAcceptance';
 
 /**
  * The candidate's own page -- /candidate/<token>.
@@ -49,7 +50,7 @@ export default function CandidatePage({ token }) {
   const [paper, setPaper] = useState(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(null);
-  const [respondNote, setRespondNote] = useState('');
+  const [readingOffer, setReadingOffer] = useState(false);
   const [flash, setFlash] = useState('');
 
   const base = `/candidate/${encodeURIComponent(token)}`;
@@ -138,6 +139,19 @@ export default function CandidatePage({ token }) {
     );
   }
 
+  // Reading and signing the letter takes over the page as well. Somebody
+  // about to commit to a job should be reading the letter, not reading it
+  // beside a list of other things.
+  if (readingOffer) {
+    return (
+      <OfferFlow
+        token={token}
+        onLeave={() => { setReadingOffer(false); load(); }}
+        onDone={load}
+      />
+    );
+  }
+
   const [word, tone] = STATUS_WORDS[home.status] || [home.status, 'info'];
   const outcome = home.outcome;
 
@@ -172,43 +186,24 @@ export default function CandidatePage({ token }) {
             {outcome.letter}
           </div>
 
+          {/*
+            There used to be an Accept button right here that recorded the
+            response in one click. It accepted employment with no policy
+            shown and nothing signed, which is the record this flow exists
+            to replace. The route into the flow is all that is left.
+          */}
           {outcome.decision === 'offer' && !outcome.response && (
             <div style={{ marginTop: 14 }}>
               <Notice tone="warning">
                 Answering is final: an offer can be accepted or declined once.
+                You will be asked to read the company policy and to sign.
                 {outcome.respond_by && ` Please reply by ${outcome.respond_by}.`}
               </Notice>
-              <Field label="Anything you want to add (optional)">
-                <textarea
-                  value={respondNote}
-                  onChange={(e) => setRespondNote(e.target.value)}
-                  style={{
-                    width: '100%', boxSizing: 'border-box', minHeight: 70,
-                    padding: '10px 12px', border: '1px solid #CBD5E1',
-                    borderRadius: 8, fontSize: 14, fontFamily: 'inherit',
-                    resize: 'vertical',
-                  }} />
-              </Field>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <PrimaryButton
-                  disabled={busy}
-                  onClick={() => act(
-                    () => publicPost(`${base}/respond`,
-                      { response: 'accepted', note: respondNote || null }),
-                    'You have accepted the offer. We will be in touch about '
-                    + 'what happens before you resume.')}>
-                  Accept this offer
-                </PrimaryButton>
-                <SecondaryButton
-                  disabled={busy}
-                  onClick={() => act(
-                    () => publicPost(`${base}/respond`,
-                      { response: 'declined', note: respondNote || null }),
-                    'You have declined the offer. Thank you for letting us '
-                    + 'know.')}>
-                  Decline
-                </SecondaryButton>
-              </div>
+              <PrimaryButton
+                disabled={busy}
+                onClick={() => setReadingOffer(true)}>
+                Read the letter and respond
+              </PrimaryButton>
             </div>
           )}
           {outcome.response && (
@@ -218,6 +213,13 @@ export default function CandidatePage({ token }) {
               {outcome.response === 'accepted'
                 && ' We will send you a separate link to read and sign the '
                    + 'staff handbook before you resume.'}
+              <div style={{ marginTop: 10 }}>
+                <SecondaryButton onClick={() => setReadingOffer(true)}>
+                  {outcome.response === 'accepted'
+                    ? 'Open my letter and signed acceptance'
+                    : 'Open my letter'}
+                </SecondaryButton>
+              </div>
             </Notice>
           )}
         </section>

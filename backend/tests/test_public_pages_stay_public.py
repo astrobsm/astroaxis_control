@@ -25,7 +25,10 @@ from pathlib import Path
 
 import pytest
 
-# The pages reached by a URL token, and the only shell they may share.
+# The pages reached by a URL token. These are the ROOTS: the checks below
+# follow every relative import out of them and apply the same rules to
+# whatever they reach, however deep. A file does not have to be listed
+# here to be covered, and adding an import is not a way around the guard.
 PUBLIC_PAGES = (
     "ApplyPage.js",
     "CandidatePage.js",
@@ -58,6 +61,52 @@ pytestmark = pytest.mark.skipif(
     SRC is None, reason="frontend sources are not present here")
 
 
+def _imports(text: str) -> list[str]:
+    """Every module specifier imported by a file, in source order."""
+    return re.findall(r"""^import\s[\s\S]*?from\s+['"]([^'"]+)['"]""",
+                      text, re.M)
+
+
+def _resolve(spec: str, origin: Path) -> Path | None:
+    """Where a relative import lands, or None if it is a bare package.
+
+    Mirrors what the bundler does for the only two forms this codebase
+    uses: an explicit `.js`, or a bare name resolved to `<name>.js`.
+    """
+    if not spec.startswith("."):
+        return None
+    target = (origin.parent / spec).resolve()
+    for candidate in (target, target.with_suffix(".js"),
+                      target / "index.js"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _reachable(name: str) -> dict[str, Path]:
+    """Every file a public page pulls in, transitively, including itself.
+
+    The closure, not the page. The guard's own docstring says a per-file
+    scan passes if the import is three modules deep -- so the scan follows
+    the imports rather than trusting a list of names.
+    """
+    root = (SRC / name).resolve()
+    seen: dict[str, Path] = {}
+    queue = [root]
+    while queue:
+        path = queue.pop()
+        key = path.relative_to(SRC).as_posix()
+        if key in seen:
+            continue
+        seen[key] = path
+        text = path.read_text(encoding="utf-8")
+        for spec in _imports(text):
+            found = _resolve(spec, path)
+            if found is not None and SRC in found.parents:
+                queue.append(found)
+    return seen
+
+
 def _code_only(text: str) -> str:
     """Drop comments before scanning.
 
@@ -71,31 +120,64 @@ def _code_only(text: str) -> str:
 
 @pytest.mark.parametrize("name", PUBLIC_PAGES)
 def test_a_public_page_cannot_reach_the_authenticated_client(name):
-    path = SRC / name
-    assert path.exists(), f"{name} is missing -- was it renamed?"
-    text = _code_only(path.read_text(encoding="utf-8"))
+    """Checked over everything the page imports, however deep.
 
-    for banned in FORBIDDEN:
-        assert banned not in text, (
-            f"{name} refers to {banned!r}. These pages are shown to people "
-            "with no account, and the token in the URL is the whole "
-            "credential. Reaching the signed-in app's client or its stored "
-            "token from here lets a page meant for an applicant call "
-            "authenticated endpoints.")
+    A page that imports a helper which imports the authenticated client is
+    a page that can call authenticated endpoints. Scanning only the page
+    would pass it.
+    """
+    assert (SRC / name).exists(), f"{name} is missing -- was it renamed?"
+
+    for key, path in sorted(_reachable(name).items()):
+        text = _code_only(path.read_text(encoding="utf-8"))
+        for banned in FORBIDDEN:
+            assert banned not in text, (
+                f"{name} reaches {key}, which refers to {banned!r}. These "
+                "pages are shown to people with no account, and the token "
+                "in the URL is the whole credential. Reaching the signed-in "
+                "app's client or its stored token from here -- directly or "
+                "through anything it imports -- lets a page meant for an "
+                "applicant call authenticated endpoints.")
 
 
 @pytest.mark.parametrize("name", PUBLIC_PAGES)
-def test_a_public_page_imports_only_react_and_its_own_shell(name):
-    text = (SRC / name).read_text(encoding="utf-8")
-    sources = re.findall(r"""^import\s[\s\S]*?from\s+['"]([^'"]+)['"]""",
-                         text, re.M)
-    allowed = {"react", "./ui/publicKit", "../config"}
-    unexpected = [s for s in sources if s not in allowed]
-    assert not unexpected, (
-        f"{name} imports {unexpected}. Only React, the public shell and the "
-        "API base URL are allowed: every other module in src/ is written for "
-        "a signed-in user and may pull the authenticated client in behind it."
-    )
+def test_a_public_page_brings_in_no_third_party_package(name):
+    """React is the only package these pages and their helpers may use.
+
+    A relative import is allowed because the check above follows it and
+    applies the same rules to what it finds. A PACKAGE is not: node_modules
+    is not scanned, so a charting library or an HTTP client pulled in here
+    is code nobody in this repository has read sitting on a page whose
+    whole credential is in the URL.
+    """
+    for key, path in sorted(_reachable(name).items()):
+        text = path.read_text(encoding="utf-8")
+        packages = [spec for spec in _imports(text)
+                    if not spec.startswith(".")]
+        unexpected = [p for p in packages if p != "react"]
+        assert not unexpected, (
+            f"{name} reaches {key}, which imports the package(s) "
+            f"{unexpected}. Only React is allowed on a public page or in "
+            "anything one imports.")
+
+
+@pytest.mark.parametrize("name", PUBLIC_PAGES)
+def test_a_public_page_stays_a_small_readable_set_of_files(name):
+    """What the closure covers, written down where a reader will see it.
+
+    Not a style rule. The two checks above are only as good as the set of
+    files they walk, and that set is invisible -- it is computed. If a page
+    quietly grows to pull in thirty modules, the guard still passes while
+    nobody can any longer say what an applicant's page is made of. The
+    bound is loose on purpose; it is a tripwire, not a budget.
+    """
+    reached = _reachable(name)
+    assert len(reached) <= 12, (
+        f"{name} now reaches {len(reached)} files: "
+        f"{sorted(reached)}. That is more than anybody checks by hand. "
+        "Either this page has taken on work that belongs behind the login, "
+        "or the set has grown honestly and this number should be raised "
+        "deliberately rather than by accident.")
 
 
 def test_the_public_pages_are_routed_before_the_auth_gate():

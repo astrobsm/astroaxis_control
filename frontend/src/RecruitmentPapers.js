@@ -3,6 +3,8 @@ import {
   Banner, Btn, Card, Chip, DataTable, SectionTitle, Skeleton,
 } from './ui/kit';
 import { color, space } from './ui/theme';
+import { openAuthed } from './utils/api';
+import { formatSeconds } from './utils/duration';
 import { parseQuestions, forImport, SAMPLE } from './utils/questionMarkdown';
 
 /**
@@ -595,6 +597,274 @@ function QuestionToMark({ attemptId, q, api, act, busy, onMarked }) {
           ) : null}
         </>
       )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * The acceptance, for the office
+ *
+ * One screen answering the questions somebody actually asks months later:
+ * did they accept, when, what did they sign, what policy were they shown,
+ * and is the letter on file still the letter they signed?
+ *
+ * THE LINE THIS SCREEN WILL NOT CROSS
+ * -----------------------------------
+ * Every figure here is reported by the candidate's own device and says how
+ * long something was on their screen. It is not evidence of reading, and
+ * this screen says so in those words next to the figures -- because a
+ * column headed "time spent reading" gets quoted in a disciplinary or a
+ * tribunal by somebody who was not here and does not know what it is.
+ *
+ * There is no edit control anywhere on this screen, and that is the point.
+ * The table is append-only in the database; a correction is a new
+ * acceptance that supersedes the old one, and the old one stays readable.
+ * ------------------------------------------------------------------ */
+
+export function AcceptanceRecord({ applicationId, name, api, onClose }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    api(`/applications/${applicationId}/acceptance`)
+      .then((d) => { if (live) { setData(d); setError(''); } })
+      .catch((e) => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [api, applicationId]);
+
+  const title = `Acceptance — ${name || ''}`;
+
+  if (error) {
+    return (
+      <Modal title={title} onClose={onClose} wide>
+        <Banner tone="warning" title="Nothing to show yet">{error}</Banner>
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <Btn onClick={onClose}>Close</Btn>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (!data) {
+    return (
+      <Modal title={title} onClose={onClose} wide>
+        <Skeleton h={180} />
+      </Modal>
+    );
+  }
+
+  const live = data.acceptance;
+  const superseded = (data.history || []).filter((h) => h.id !== live?.id);
+
+  return (
+    <Modal title={title} onClose={onClose} wide>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: space(2) }}>
+        <Chip>{data.letter_ref || 'no reference'}</Chip>
+        <Chip tone={data.decision === 'offer' ? 'info' : undefined}>
+          {data.decision}
+        </Chip>
+        {data.candidate_response ? (
+          <Chip tone={data.candidate_response === 'accepted' ? 'success' : 'warning'}>
+            {data.candidate_response}
+            {data.responded_at
+              && ` ${new Date(data.responded_at).toLocaleString()}`}
+          </Chip>
+        ) : <Chip tone="warning">no answer yet</Chip>}
+      </div>
+
+      {/* The check nothing else in the app performs. */}
+      {live && (
+        <Banner
+          tone={data.letter_matches_signed ? 'success' : 'danger'}
+          title={data.letter_matches_signed
+            ? 'The letter on file is the letter that was signed'
+            : 'The letter on file has been changed since it was signed'}>
+          {data.integrity_note}
+        </Banner>
+      )}
+
+      {!live ? (
+        <Banner tone="info" title="Not signed">
+          This offer has not been signed on the candidate's link. If a
+          response is shown above, it came through the older one-click
+          route, which records the answer but no signature, no declaration
+          and no policy.
+        </Banner>
+      ) : (
+        <>
+          <Label>What was signed</Label>
+          <div style={{
+            border: `1px solid ${color.border}`, borderRadius: 8,
+            padding: '11px 13px', marginBottom: space(2), background: '#fff',
+          }}>
+            <Pair k="Response" v={live.response} />
+            <Pair k="Typed name (the signature)" v={live.typed_name} />
+            <Pair k="Signed at"
+              v={live.signed_at ? new Date(live.signed_at).toLocaleString() : '—'} />
+            <Pair k="Drawn signature"
+              v={live.has_drawn_signature
+                ? 'yes — supporting evidence only; the typed name is what binds'
+                : 'none'} />
+            <Pair k="Their note" v={live.response_note || '—'} />
+            <Pair k="From" v={[live.signed_ip, live.user_agent]
+              .filter(Boolean).join(' · ') || 'not recorded'} />
+            {(live.signed_lat || live.signed_lng) && (
+              <Pair k="Location given by the device"
+                v={`${live.signed_lat}, ${live.signed_lng}`
+                  + (live.signed_gps_status ? ` (${live.signed_gps_status})` : '')} />
+            )}
+            <div style={{ marginTop: 9 }}>
+              <Label>The declaration they agreed to, as it stood that day</Label>
+              <div style={{
+                whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.6,
+                background: '#F8FAFC', border: `1px solid ${color.border}`,
+                borderRadius: 7, padding: '9px 11px', color: '#0F172A',
+              }}>
+                {live.declaration}
+              </div>
+            </div>
+          </div>
+
+          <Label>The policy they were shown</Label>
+          {live.policies_shown === 0 ? (
+            <Banner tone="warning" title="No policy was shown">
+              No company policy was active when this offer was signed, so
+              none was put in front of them. They accepted the letter alone.
+              That is recorded on the acceptance itself and is not something
+              this screen is inferring.
+            </Banner>
+          ) : (
+            <>
+              <div style={{ fontSize: 13, color: color.textSecondary, marginBottom: 6 }}>
+                {live.policies_read} of {live.policies_shown} confirmed read
+                {' · '}{formatSeconds(live.policy_seconds_on_screen)} on screen in all
+              </div>
+              <DataTable
+                cols={[
+                  { key: 'code', label: 'Policy' },
+                  { key: 'ver', label: 'Version' },
+                  { key: 'opens', label: 'Opened', align: 'right' },
+                  { key: 'secs', label: 'On screen', align: 'right' },
+                  { key: 'conf', label: 'Confirmed read' },
+                ]}
+                rows={data.policy_reads || []}
+                empty="No policy was opened on the candidate's link."
+                render={(r, c) => {
+                  if (c.key === 'code') {
+                    return (
+                      <span>
+                        <strong>{r.policy_code}</strong>
+                        <div style={{ fontSize: 12, color: color.textSecondary }}>
+                          {r.policy_title}
+                        </div>
+                      </span>
+                    );
+                  }
+                  if (c.key === 'ver') return r.policy_version ?? '—';
+                  if (c.key === 'opens') return r.opens ?? 0;
+                  if (c.key === 'secs') return formatSeconds(r.seconds_on_screen);
+                  return r.confirmed_at
+                    ? <Chip tone="success">{new Date(r.confirmed_at).toLocaleString()}</Chip>
+                    : <Chip tone="warning">not confirmed</Chip>;
+                }} />
+            </>
+          )}
+
+          <div style={{
+            fontSize: 12.5, color: color.textSecondary, margin: `${space(1)}px 0 ${space(2)}px`,
+          }}>
+            {data.timing_note}
+          </div>
+
+          <Label>The letter, and the scan</Label>
+          <div style={{
+            border: `1px solid ${color.border}`, borderRadius: 8,
+            padding: '11px 13px', marginBottom: space(2), background: '#fff',
+          }}>
+            <Pair k="First opened"
+              v={data.letter_first_opened_at
+                ? new Date(data.letter_first_opened_at).toLocaleString()
+                : 'never opened'} />
+            <Pair k="Times opened" v={data.letter_opened_count ?? 0} />
+            <Pair k="Read on screen before signing"
+              v={formatSeconds(live.letter_seconds_on_screen)} />
+            {live.has_scan ? (
+              <>
+                <Pair k="Hand-signed copy"
+                  v={`${live.scan_filename} · ${Math.round(
+                    (live.scan_size_bytes || 0) / 1024)} KB`} />
+                <div style={{ marginTop: 8 }}>
+                  <Btn size="sm" variant="secondary" disabled={downloading}
+                    onClick={async () => {
+                      setDownloading(true);
+                      try {
+                        await openAuthed(
+                          `/api/recruitment/acceptances/${live.id}/signed-copy`,
+                          { filename: live.scan_filename });
+                        setError('');
+                      } catch (e) {
+                        setError(e.message);
+                      } finally {
+                        setDownloading(false);
+                      }
+                    }}>
+                    {downloading ? 'Fetching...' : 'Download the signed copy'}
+                  </Btn>
+                </div>
+              </>
+            ) : (
+              <Pair k="Hand-signed copy"
+                v="none uploaded — not required; the typed signature accepted the offer" />
+            )}
+          </div>
+        </>
+      )}
+
+      {superseded.length > 0 && (
+        <>
+          <Label>Earlier versions of this record</Label>
+          <div style={{ fontSize: 13, color: color.textSecondary, marginBottom: 6 }}>
+            This table is append-only. A scan added after signing, or any
+            later correction, is a new row that supersedes the one before
+            it &mdash; so what the record said at each point stays
+            answerable.
+          </div>
+          {superseded.map((h) => (
+            <div key={h.id} style={{
+              border: `1px solid ${color.border}`, borderRadius: 8,
+              padding: '9px 11px', marginBottom: 6, fontSize: 13,
+              background: '#F8FAFC',
+            }}>
+              <strong>{h.response}</strong> as {h.typed_name}
+              {h.signed_at && ` · ${new Date(h.signed_at).toLocaleString()}`}
+              {h.has_scan ? ' · with a scan' : ' · no scan'}
+              {h.letter_digest && (
+                <div style={{ fontSize: 11.5, color: color.textMuted, fontFamily: 'ui-monospace, Menlo, Consolas, monospace' }}>
+                  letter {h.letter_digest.slice(0, 16)}...
+                </div>
+              )}
+            </div>
+          ))}
+        </>
+      )}
+
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: space(2) }}>
+        <Btn onClick={onClose}>Close</Btn>
+      </div>
+    </Modal>
+  );
+}
+
+function Pair({ k, v }) {
+  return (
+    <div style={{
+      display: 'flex', gap: 10, padding: '4px 0', fontSize: 13.5,
+      flexWrap: 'wrap',
+    }}>
+      <span style={{ color: color.textSecondary, minWidth: 210 }}>{k}</span>
+      <span style={{ color: '#0F172A', flex: '1 1 200px', minWidth: 0 }}>{v}</span>
     </div>
   );
 }

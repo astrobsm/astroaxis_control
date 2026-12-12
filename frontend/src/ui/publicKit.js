@@ -36,11 +36,33 @@ const SAFE = {
   credentials: 'omit',
 };
 
+// FastAPI sends a 422 as `detail: [{loc, msg, type}, ...]`. Interpolated
+// straight into a string that reads "[object Object]" -- which tells the
+// person nothing and tells us nothing either when they report it. So the
+// list is turned into the sentences it actually contains.
+function readDetail(detail) {
+  if (!detail) return '';
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const lines = detail.map((d) => {
+      if (typeof d === 'string') return d;
+      const field = Array.isArray(d.loc)
+        ? d.loc.filter((p) => p !== 'body').join(' ')
+        : '';
+      return field ? `${field}: ${d.msg || ''}`.trim() : (d.msg || '');
+    }).filter(Boolean);
+    return lines.join(' ');
+  }
+  if (typeof detail === 'object') return detail.msg || '';
+  return String(detail);
+}
+
 async function unwrap(res) {
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(
-      body.detail || body.message || `Something went wrong (${res.status}).`);
+      readDetail(body.detail) || body.message
+      || `Something went wrong (${res.status}).`);
     err.status = res.status;
     throw err;
   }
@@ -57,6 +79,20 @@ export function publicPost(path, payload) {
     method: 'POST',
     headers: { ...SAFE.headers, 'Content-Type': 'application/json' },
     body: JSON.stringify(payload === undefined ? {} : payload),
+  }).then(unwrap);
+}
+
+// A file, as multipart. Content-Type is deliberately NOT set: the browser
+// has to write it itself, because only the browser knows the boundary it
+// generated. Setting it by hand is the classic way an upload arrives at the
+// server as an unparseable body.
+export function publicUpload(path, file, field = 'file') {
+  const form = new FormData();
+  form.append(field, file, file.name || 'upload');
+  return fetch(`${API_BASE_URL}/api${path}`, {
+    ...SAFE,
+    method: 'POST',
+    body: form,
   }).then(unwrap);
 }
 

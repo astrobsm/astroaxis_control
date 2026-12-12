@@ -56,6 +56,7 @@ STAFF_CATEGORIES = {
     "production_supervisor": "Production supervisor",
     "quality_control": "Quality control officer",
     "store_keeper": "Store keeper",
+    "house_keeper": "House keeper (factory housekeeping)",
     "logistics_driver": "Driver / logistics",
     "sales_representative": "Sales representative",
     "marketing_officer": "Marketing officer",

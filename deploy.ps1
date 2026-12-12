@@ -476,6 +476,11 @@ $backendFiles = @(
     # paper and must travel with the code that serves it.
     'backend/app/services/hiring_questions.py',
     'backend/app/services/handbook.py',
+    # Offer letters: reading the policy, signing, and the hand-signed scan.
+    # api/recruitment.py and api/recruit_public.py both import this at
+    # module level, so a missing entry here does not ship a module without
+    # the offer screens -- it stops the backend importing at all.
+    'backend/app/services/offers.py',
     # The 18 handbook sections and the 43 exam questions. HB-18 lists the
     # figures management must still decide, and the handbook stays a draft
     # until a named person activates it -- deploying this does not publish
@@ -514,6 +519,10 @@ $backendFiles = @(
     'backend/alembic/versions/c4023456789e_audit_redaction.py',
     'backend/alembic/versions/c5023456789f_opening_categories.py',
     'backend/alembic/versions/c6023456789g_essay_answers.py',
+    # offer_acceptances and offer_policy_reads, plus the append-only
+    # trigger on the first. Nothing is backfilled: no offer in the database
+    # has ever been signed through this route.
+    'backend/alembic/versions/c7023456789h_offer_acceptance.py',
     'backend/app/services/calendar.py',
     'backend/app/services/calendar_logs.py',
     'backend/app/services/calendar_rules.py',

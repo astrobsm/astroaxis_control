@@ -612,6 +612,108 @@ CATEGORY_MCQ: dict[str, list[dict]] = {
         },
     ],
 
+    "house_keeper": [
+        {
+            "competency": "Contamination awareness",
+            "prompt": "Why does cleaning matter more in this factory than "
+                      "in an ordinary office?",
+            "options": [
+                {"key": "A", "text": "Visitors judge the company by how it "
+                                     "looks"},
+                {"key": "B", "text": "Dust, dirt and spills can reach a "
+                                     "product that will be put on an open "
+                                     "wound"},
+                {"key": "C", "text": "It is required by the landlord"},
+                {"key": "D", "text": "It makes the work easier to do"},
+            ],
+            "correct_option": "B",
+            "max_marks": 1,
+        },
+        {
+            "competency": "Chemical handling",
+            "prompt": "You have run out of the labelled bottle and pour "
+                      "bleach into an empty water bottle to finish the "
+                      "area. What is wrong with this?",
+            "options": [
+                {"key": "A", "text": "Nothing, as long as you use it the "
+                                     "same day"},
+                {"key": "B", "text": "It wastes the water bottle"},
+                {"key": "C", "text": "An unlabelled chemical in a drink "
+                                     "bottle can be swallowed or used on "
+                                     "the wrong surface, and nobody can "
+                                     "tell what it is"},
+                {"key": "D", "text": "The bleach will lose strength"},
+            ],
+            "correct_option": "C",
+            "max_marks": 1,
+        },
+        {
+            "competency": "Tool control",
+            "prompt": "At the end of your shift a spanner is not in its "
+                      "marked place and you cannot find it. What should "
+                      "you do?",
+            "options": [
+                {"key": "A", "text": "Say nothing; it will turn up"},
+                {"key": "B", "text": "Buy a replacement yourself"},
+                {"key": "C", "text": "Mark it missing in the register and "
+                                     "report it to the supervisor the same "
+                                     "day"},
+                {"key": "D", "text": "Move another spanner into its place "
+                                     "so the board looks complete"},
+            ],
+            "correct_option": "C",
+            "max_marks": 1,
+        },
+        {
+            "competency": "Working around production",
+            "prompt": "A line is running and the floor beside it needs "
+                      "cleaning. What is the right thing to do?",
+            "options": [
+                {"key": "A", "text": "Clean it immediately; the schedule "
+                                     "says so"},
+                {"key": "B", "text": "Tell the operator, agree when it is "
+                                     "safe, and clean it then"},
+                {"key": "C", "text": "Skip it and mark the schedule done"},
+                {"key": "D", "text": "Switch the line off and clean"},
+            ],
+            "correct_option": "B",
+            "max_marks": 1,
+        },
+        {
+            "competency": "Safety and access",
+            "prompt": "Cartons have been stacked in front of a fire exit "
+                      "because the store is full. What do you do?",
+            "options": [
+                {"key": "A", "text": "Leave them; the store has no room"},
+                {"key": "B", "text": "Clean around them carefully"},
+                {"key": "C", "text": "Report it at once and have the exit "
+                                     "cleared, because an exit nobody can "
+                                     "reach is not an exit"},
+                {"key": "D", "text": "Move them yourself to the production "
+                                     "floor"},
+            ],
+            "correct_option": "C",
+            "max_marks": 1,
+        },
+        {
+            "competency": "Recording the work",
+            "prompt": "You cleaned the packing area properly but did not "
+                      "sign the schedule. What is the position?",
+            "options": [
+                {"key": "A", "text": "The work counts; the signature is "
+                                     "only paperwork"},
+                {"key": "B", "text": "There is no record that the area was "
+                                     "cleaned, so nobody can rely on it "
+                                     "afterwards"},
+                {"key": "C", "text": "You can sign for the whole week on "
+                                     "Friday"},
+                {"key": "D", "text": "Only the supervisor needs to sign"},
+            ],
+            "correct_option": "B",
+            "max_marks": 1,
+        },
+    ],
+
     "store_keeper": [
         {
             "competency": "Stock rotation",
@@ -1713,6 +1815,71 @@ CATEGORY_ORAL: dict[str, list[dict]] = {
                 "the retained sample, checks distribution, and asks whether "
                 "other batches are implicated. 3 = names two of those. 1 = "
                 "would replace the product. 0 = no structure.",
+            "max_marks": 5,
+        },
+    ],
+
+    "house_keeper": [
+        {
+            "competency": "Method",
+            "prompt": "Describe how you would clean a production area at "
+                      "the end of a shift, from the moment you walk in.",
+            "model_answer":
+                "Checks the line has stopped and tells whoever is there. "
+                "Clears waste and loose items first, then surfaces, then "
+                "the floor -- top down, and away from product. Uses the "
+                "right cleaning agent at the stated dilution from a "
+                "labelled container. Returns tools and trolleys to their "
+                "marked places. Signs the schedule. Reports anything broken "
+                "or spilled rather than only cleaning it away.",
+            "marking_guide":
+                "5 = an order that makes sense (top down, waste first), "
+                "named dilution or labelled container, tools returned, "
+                "record signed, reports a fault. 3 = a sensible order and "
+                "two of the rest. 1 = 'I would sweep and mop' with no "
+                "order and no record. 0 = no method.",
+            "max_marks": 5,
+        },
+        {
+            "competency": "Honesty about what is missing",
+            "prompt": "You are counting the tools and two are gone. You "
+                      "think you know who took them and they are senior to "
+                      "you. Take us through what you do.",
+            "model_answer":
+                "Records what the count actually found, not what it should "
+                "have found. Reports both items as missing to the "
+                "supervisor the same day, with quantities. Does not accuse "
+                "anybody, and does not adjust the register to hide the gap "
+                "or to avoid the conversation. Understands that a register "
+                "corrected to match an assumption is a register nobody can "
+                "use.",
+            "marking_guide":
+                "5 = records the true count, reports promptly, does not "
+                "adjust, does not accuse. 4 = most of that. 2 = would "
+                "report but only after asking the person privately. 1 = "
+                "would wait and see, or would adjust the register. 0 = "
+                "would say nothing because of seniority.",
+            "max_marks": 5,
+        },
+        {
+            "competency": "Judgement under pressure",
+            "prompt": "You find a spill of something you do not recognise "
+                      "near the packing bench, and the shift is busy. What "
+                      "do you do?",
+            "model_answer":
+                "Does not touch or mop it first. Keeps people away from it, "
+                "tells the supervisor immediately and finds out what it is "
+                "before choosing how to clean it. Understands that the "
+                "wrong cleaning agent can make a spill worse, that product "
+                "nearby may have been affected, and that the spill itself "
+                "needs reporting so the cause is fixed rather than wiped "
+                "away.",
+            "marking_guide":
+                "5 = stops, protects the area, reports, identifies before "
+                "cleaning, raises the product nearby. 3 = reports and waits "
+                "but does not mention product. 1 = would clean it straight "
+                "away with whatever is to hand. 0 = would ignore it "
+                "because the shift is busy.",
             "max_marks": 5,
         },
     ],

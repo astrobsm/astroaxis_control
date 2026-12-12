@@ -38,6 +38,7 @@ from typing import Any, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +48,7 @@ from app.models import User
 from app.services import handbook
 from app.services import hiring
 from app.services import job_profiles as profiles
+from app.services import offers
 from app.services import recruitment as svc
 from app.services.audit import client_ip, device_position
 
@@ -701,6 +703,40 @@ async def import_questions(bank_id: UUID, body: ImportQuestionsIn,
             user=user, where=_where(request))
     except Exception as exc:
         raise _bad(exc)
+
+
+@router.get("/applications/{application_id}/acceptance")
+async def acceptance_detail(application_id: UUID,
+                            session: AsyncSession = Depends(get_session),
+                            user: User = Depends(may_recruit)):
+    """Everything recorded about one offer acceptance.
+
+    Including the check nothing else performs: whether the letter on file
+    is still the letter that was signed. If somebody has edited
+    letter_body since, the signed text is gone and only its fingerprint
+    remains -- which is how you find out.
+    """
+    try:
+        return await offers.acceptance_detail(
+            session, application_id=application_id)
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.get("/acceptances/{acceptance_id}/signed-copy")
+async def signed_copy(acceptance_id: UUID,
+                      session: AsyncSession = Depends(get_session),
+                      user: User = Depends(may_recruit)):
+    """The uploaded photograph or scan, for the office to open."""
+    try:
+        found = await offers.signed_copy_path(
+            session, acceptance_id=acceptance_id)
+    except Exception as exc:
+        raise _bad(exc)
+    return FileResponse(
+        found["path"],
+        media_type=found["content_type"] or "application/octet-stream",
+        filename=found["filename"] or "signed-letter")
 
 
 @router.get("/marking")

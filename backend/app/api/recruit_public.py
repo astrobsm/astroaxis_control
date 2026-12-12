@@ -48,7 +48,9 @@ from __future__ import annotations
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import (
+    APIRouter, Depends, File, HTTPException, Request, UploadFile,
+)
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -57,6 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.services import handbook
 from app.services import hiring
+from app.services import offers
 from app.services import recruitment as svc
 from app.services.audit import client_ip, device_position
 
@@ -81,7 +84,13 @@ def _where(request: Request) -> dict:
     pos = device_position(request)
     return {"lat": pos.get("gps_lat"), "lng": pos.get("gps_lng"),
             "accuracy_m": pos.get("gps_accuracy_m"),
-            "gps_status": pos.get("gps_status"), "ip": client_ip(request)}
+            "gps_status": pos.get("gps_status"), "ip": client_ip(request),
+            # Kept only where a signature is recorded. "Signed from an
+            # iPhone in Enugu at 14:02" is the kind of detail somebody
+            # disputing a signature asks about, and it cannot be
+            # reconstructed later.
+            "user_agent": (request.headers.get("user-agent") or "")[:400]
+                          or None}
 
 
 def _safe(payload: dict, status_code: int = 200) -> JSONResponse:
@@ -165,6 +174,24 @@ class AnswerIn(BaseModel):
     # the service refuses anything past 20,000 characters with a message
     # saying so rather than silently truncating their work.
     answer_text: Optional[str] = Field(None, max_length=20000)
+
+
+class PolicyReadIn(BaseModel):
+    policy_code: str = Field(..., max_length=40)
+    # Time the policy was on screen since the last report. Reported by the
+    # candidate's device, clamped server-side, and never called reading.
+    seconds: int = Field(0, ge=0, le=3600)
+    confirm: bool = False
+
+
+class SignOfferIn(BaseModel):
+    response: str = Field(..., description="accepted | declined")
+    typed_name: str = Field(..., min_length=2, max_length=200)
+    note: Optional[str] = Field(None, max_length=2000)
+    letter_seconds: int = Field(0, ge=0, le=86400)
+    # A signature drawn with a finger or a mouse, as a PNG data URL.
+    # Supporting evidence; the typed name is what binds.
+    drawn_signature: Optional[str] = Field(None, max_length=400000)
 
 
 class RespondIn(BaseModel):
@@ -322,6 +349,107 @@ async def respond_to_offer(token: str, body: RespondIn, request: Request,
             where=_where(request)))
     except Exception as exc:
         raise _bad(exc)
+
+
+# ---------------------------------------------------------------------------
+# The offer: reading it, reading the policy, and signing
+#
+# All on the candidate's own link. Nothing here names another candidate,
+# any score, or any marking scheme.
+# ---------------------------------------------------------------------------
+
+@router.get("/candidate/{token}/offer")
+async def offer_for_candidate(token: str, request: Request,
+                              session: AsyncSession = Depends(get_session)):
+    """The letter, the policy to read, and what is left before signing.
+
+    Loading this records the first time the letter was opened, and counts
+    the opens. The first time is the one that matters: it starts whatever
+    period the candidate had to decide.
+    """
+    try:
+        return _safe(await offers.offer_for_candidate(session, token))
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.post("/candidate/{token}/offer/policy-read")
+async def record_policy_read(token: str, body: PolicyReadIn,
+                             request: Request,
+                             session: AsyncSession = Depends(get_session)):
+    """Note a policy was opened, for how long, and whether confirmed."""
+    try:
+        return _safe(await offers.record_policy_open(
+            session, token=token, policy_code=body.policy_code,
+            seconds=body.seconds, confirm=body.confirm,
+            where=_where(request)))
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.post("/candidate/{token}/offer/sign")
+async def sign_offer(token: str, body: SignOfferIn, request: Request,
+                     session: AsyncSession = Depends(get_session)):
+    """Accept or decline, with a typed signature. Once."""
+    drawn = None
+    if body.drawn_signature:
+        drawn = _png_from_data_url(body.drawn_signature)
+    try:
+        return _safe(await offers.sign_offer(
+            session, token=token, response=body.response,
+            typed_name=body.typed_name, note=body.note,
+            letter_seconds=body.letter_seconds, drawn_signature=drawn,
+            where=_where(request)))
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.post("/candidate/{token}/offer/signed-copy")
+async def upload_signed_copy(token: str, request: Request,
+                             file: UploadFile = File(...),
+                             session: AsyncSession = Depends(get_session)):
+    """Attach a photograph or scan of the letter signed by hand.
+
+    Supporting evidence. The typed signature is what accepted the offer,
+    and the service refuses a scan that has no acceptance behind it.
+    """
+    data = await file.read()
+    try:
+        return _safe(await offers.attach_signed_copy(
+            session, token=token, filename=file.filename or "signed",
+            content_type=file.content_type or "", data=data,
+            where=_where(request)))
+    except Exception as exc:
+        raise _bad(exc)
+
+
+def _png_from_data_url(value: str) -> bytes:
+    """Decode a drawn signature. Refuses anything that is not a small PNG.
+
+    A data URL is a place a client can post arbitrary bytes, so this checks
+    the declared type, the base64, the PNG magic number and the size before
+    anything reaches the disk.
+    """
+    import base64
+
+    head, _, payload = value.partition(",")
+    if "base64" not in head or "image/png" not in head:
+        raise HTTPException(
+            status_code=400,
+            detail="A drawn signature has to be a PNG image.")
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400,
+                            detail="That signature could not be read.")
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(status_code=400,
+                            detail="That signature is not a PNG image.")
+    if len(raw) > 300_000:
+        raise HTTPException(
+            status_code=400,
+            detail="That signature image is too large. Draw it again.")
+    return raw
 
 
 # ---------------------------------------------------------------------------

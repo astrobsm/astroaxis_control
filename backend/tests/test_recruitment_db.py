@@ -47,6 +47,7 @@ from sqlalchemy.orm import sessionmaker
 from _migrations import apply_migration                     # noqa: E402
 from app.services import handbook as hb                      # noqa: E402
 from app.services import hiring                              # noqa: E402
+from app.services import offers                              # noqa: E402
 from app.services import recruitment as svc                  # noqa: E402
 
 TEST_DB = os.getenv("TEST_DATABASE_URL")
@@ -59,6 +60,8 @@ MIGRATION = "a7023456789z_recruitment.py"
 CATEGORIES_MIGRATION = "c5023456789f_opening_categories.py"
 # Essay answers and the marks a person still has to award.
 ESSAY_MIGRATION = "c6023456789g_essay_answers.py"
+# Offer letters: reading the policy, signing, and the scan.
+OFFER_MIGRATION = "c7023456789h_offer_acceptance.py"
 
 # The recruitment tables reference users(id) and staff(id). Only the columns
 # this module actually reads are created here: a test fixture that mirrors
@@ -81,6 +84,7 @@ CREATE TABLE IF NOT EXISTS staff (
 TABLES = (
     "policy_acknowledgements", "onboarding_packs",
     "job_opening_categories",
+    "offer_policy_reads", "offer_acceptances",
     "test_answers", "test_attempts",
     "oral_scores", "interview_assessments",
     "interview_questions", "question_banks",
@@ -120,6 +124,8 @@ async def db():
             lambda c: apply_migration(c, CATEGORIES_MIGRATION))
         await conn.run_sync(lambda c: apply_migration(c, ESSAY_MIGRATION))
         await conn.run_sync(lambda c: apply_migration(c, ESSAY_MIGRATION))
+        await conn.run_sync(lambda c: apply_migration(c, OFFER_MIGRATION))
+        await conn.run_sync(lambda c: apply_migration(c, OFFER_MIGRATION))
 
     maker = sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
     async with maker() as session:
@@ -2583,3 +2589,549 @@ async def test_a_pure_multiple_choice_paper_still_marks_itself(db):
     assert row["passed"] is True
     assert float(row["pending_marks"]) == 0.0
     assert await hiring.attempts_awaiting_marking(db) == []
+
+
+# ---------------------------------------------------------------------------
+# The offer letter: reading it, reading the policy, signing, and the scan
+#
+# What these tests are about, since it is not obvious from the names: an
+# acceptance is the only record that a person agreed to terms. So the
+# questions worth asking are evidential ones. Can the terms change after
+# the signature? Can one decision be recorded twice? Can a scan appear
+# with nothing behind it? Can the office quietly edit what was signed?
+# ---------------------------------------------------------------------------
+
+async def _letter_issued(db, user, *, phone="08031239999",
+                         name="Chinedu Okafor"):
+    """An offered candidate whose letter has been generated and published."""
+    opening_id, apply_token = await _open_vacancy(db, user)
+    candidate = await _apply(db, apply_token, name=name, phone=phone)
+    application_id = (await db.execute(text(
+        "SELECT id FROM job_applications WHERE opening_id = :o"
+        " ORDER BY created_at DESC LIMIT 1"),
+        {"o": str(opening_id)})).scalar()
+    await hiring.decide(
+        db, application_id=application_id,
+        data={"decision": "offer", "offer_salary": 250000,
+              "resumption_date": date.today() + timedelta(days=30)},
+        user=user)
+    await hiring.generate_letter(db, application_id=application_id, user=user)
+    await hiring.publish_outcome(db, application_id=application_id, user=user)
+    return application_id, candidate
+
+
+async def _one_required_policy(db, user):
+    """Exactly one ACTIVE required-reading policy, and its code."""
+    await hb.seed(db, user=user)
+    await hb.activate(db, user=user)
+    # Narrow it to one so the tests can name the code they expect in a
+    # message. Which one does not matter; that there is exactly one does.
+    codes = [r[0] for r in (await db.execute(text(
+        "SELECT code FROM policy_documents WHERE status = 'active'"
+        "   AND required_reading = TRUE ORDER BY seq, code"))).all()]
+    assert len(codes) > 1, "the seed should produce more than one policy"
+    await db.execute(text(
+        "UPDATE policy_documents SET required_reading = FALSE"
+        " WHERE code <> :keep"), {"keep": codes[0]})
+    await db.commit()
+    assert codes[0] == "HB-01", codes[0]
+    return codes[0]
+
+
+@pytest.mark.asyncio
+async def test_a_letter_that_was_never_issued_cannot_be_read(db):
+    user = await _user(db)
+    opening_id, apply_token = await _open_vacancy(db, user)
+    candidate = await _apply(db, apply_token)
+    application_id = (await db.execute(text(
+        "SELECT id FROM job_applications WHERE opening_id = :o"),
+        {"o": str(opening_id)})).scalar()
+    await hiring.decide(
+        db, application_id=application_id,
+        data={"decision": "offer", "offer_salary": 200000,
+              "resumption_date": date.today() + timedelta(days=30)},
+        user=user)
+    await hiring.generate_letter(db, application_id=application_id, user=user)
+    # Generated, deliberately NOT published. A draft letter is the office
+    # thinking aloud; the candidate must not be reading over its shoulder.
+    with pytest.raises(LookupError) as exc:
+        await offers.offer_for_candidate(db, candidate)
+    assert "not been issued" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_the_first_time_the_letter_was_opened_never_moves(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+
+    first = await offers.offer_for_candidate(db, candidate)
+    assert first["letter_first_opened_at"] is not None
+    assert first["letter_opened_count"] == 1
+
+    again = await offers.offer_for_candidate(db, candidate)
+    # The count climbs; the first open does not. The first open is the one
+    # that starts whatever period they had to decide, so it is the one that
+    # must not quietly become "just now" on every visit.
+    assert again["letter_opened_count"] == 2
+    assert again["letter_first_opened_at"] == first["letter_first_opened_at"]
+
+
+@pytest.mark.asyncio
+async def test_with_no_policy_issued_the_offer_says_so_and_can_be_signed(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+
+    offer = await offers.offer_for_candidate(db, candidate)
+    assert offer["no_policy_issued"] is True
+    assert offer["policies"] == []
+    assert offer["policies_outstanding"] == []
+    assert offer["can_sign"] is True
+    assert "no company policy" in offer["policy_note"].lower()
+
+    signed = await offers.sign_offer(
+        db, token=candidate, response="accepted",
+        typed_name="Chinedu Okafor")
+    assert signed["policies_shown"] == 0
+
+    # And the record says plainly that nothing was shown, rather than
+    # leaving a reader to assume the policy was read.
+    row = (await db.execute(text(
+        "SELECT policies_shown, policies_read, policy_digest, declaration"
+        "  FROM offer_acceptances WHERE id = :i"),
+        {"i": signed["acceptance_id"]})).mappings().first()
+    assert row["policies_shown"] == 0
+    assert row["policies_read"] == 0
+    assert row["policy_digest"] is None
+    assert row["declaration"]
+
+
+@pytest.mark.asyncio
+async def test_accepting_is_refused_while_a_policy_is_unconfirmed(db):
+    user = await _user(db)
+    code = await _one_required_policy(db, user)
+    application_id, candidate = await _letter_issued(db, user)
+
+    offer = await offers.offer_for_candidate(db, candidate)
+    assert offer["no_policy_issued"] is False
+    assert offer["policies_outstanding"] == [code]
+    assert offer["can_sign"] is False
+
+    with pytest.raises(ValueError) as exc:
+        await offers.sign_offer(db, token=candidate, response="accepted",
+                                typed_name="Chinedu Okafor")
+    assert code in str(exc.value)
+
+    # Opening it is not confirming it.
+    await offers.record_policy_open(db, token=candidate, policy_code=code,
+                                    seconds=30)
+    with pytest.raises(ValueError):
+        await offers.sign_offer(db, token=candidate, response="accepted",
+                                typed_name="Chinedu Okafor")
+
+    await offers.record_policy_open(db, token=candidate, policy_code=code,
+                                    seconds=20, confirm=True)
+    signed = await offers.sign_offer(
+        db, token=candidate, response="accepted",
+        typed_name="Chinedu Okafor")
+    assert signed["policies_shown"] == 1
+    row = (await db.execute(text(
+        "SELECT policies_read, policy_seconds_on_screen, policy_digest"
+        "  FROM offer_acceptances WHERE id = :i"),
+        {"i": signed["acceptance_id"]})).mappings().first()
+    assert row["policies_read"] == 1
+    # 30 + 20, accumulated across both opens rather than overwritten.
+    assert row["policy_seconds_on_screen"] == 50
+    assert row["policy_digest"]
+
+
+@pytest.mark.asyncio
+async def test_declining_does_not_require_reading_the_policy(db):
+    user = await _user(db)
+    code = await _one_required_policy(db, user)
+    application_id, candidate = await _letter_issued(db, user)
+
+    # Making somebody read the policy in order to say no would be a way of
+    # not letting them say no.
+    declined = await offers.sign_offer(
+        db, token=candidate, response="declined",
+        typed_name="Chinedu Okafor", note="Taken another job.")
+    assert declined["response"] == "declined"
+
+    row = (await db.execute(text(
+        "SELECT response, response_note, policies_shown, policies_read,"
+        "       declaration FROM offer_acceptances WHERE id = :i"),
+        {"i": declined["acceptance_id"]})).mappings().first()
+    assert row["response"] == "declined"
+    assert row["response_note"] == "Taken another job."
+    # Shown one, read none -- recorded honestly, not papered over.
+    assert row["policies_shown"] == 1
+    assert row["policies_read"] == 0
+    assert row["declaration"] == offers.DECLINE_DECLARATION
+
+    status = (await db.execute(text(
+        "SELECT status FROM job_applications WHERE id = :i"),
+        {"i": str(application_id)})).scalar()
+    assert status == "declined"
+
+
+@pytest.mark.asyncio
+async def test_a_signature_has_to_be_the_name_on_the_application(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+
+    for attempt in ("C.O.", "Chinedu", "Somebody Else"):
+        with pytest.raises(ValueError) as exc:
+            await offers.sign_offer(db, token=candidate, response="accepted",
+                                    typed_name=attempt)
+        assert "Chinedu Okafor" in str(exc.value)
+
+    assert await offers.sign_offer(
+        db, token=candidate, response="accepted",
+        typed_name="  chinedu   okafor  ")
+
+
+@pytest.mark.asyncio
+async def test_one_decision_cannot_be_recorded_twice(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    await offers.sign_offer(db, token=candidate, response="accepted",
+                            typed_name="Chinedu Okafor")
+
+    # Two records of one decision, and nobody can tell which the company
+    # acted on. Refused, and the message says where to go instead.
+    with pytest.raises(PermissionError) as exc:
+        await offers.sign_offer(db, token=candidate, response="declined",
+                                typed_name="Chinedu Okafor")
+    assert "already accepted" in str(exc.value)
+
+    count = (await db.execute(text(
+        "SELECT count(*) FROM offer_acceptances WHERE application_id = :a"),
+        {"a": str(application_id)})).scalar()
+    assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_rejection_letter_is_not_something_to_accept(db):
+    user = await _user(db)
+    opening_id, apply_token = await _open_vacancy(db, user)
+    candidate = await _apply(db, apply_token)
+    application_id = (await db.execute(text(
+        "SELECT id FROM job_applications WHERE opening_id = :o"),
+        {"o": str(opening_id)})).scalar()
+    await hiring.decide(
+        db, application_id=application_id,
+        data={"decision": "reject",
+              "decision_note": "Stronger candidates at interview."},
+        user=user)
+    await hiring.generate_letter(db, application_id=application_id, user=user)
+    await hiring.publish_outcome(db, application_id=application_id, user=user)
+
+    offer = await offers.offer_for_candidate(db, candidate)
+    assert offer["decision"] == "reject"
+    assert offer["can_sign"] is False
+    with pytest.raises(ValueError) as exc:
+        await offers.sign_offer(db, token=candidate, response="accepted",
+                                typed_name="Chinedu Okafor")
+    assert "no offer" in str(exc.value).lower()
+
+
+@pytest.mark.asyncio
+async def test_an_acceptance_cannot_be_edited_or_deleted(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    signed = await offers.sign_offer(
+        db, token=candidate, response="accepted",
+        typed_name="Chinedu Okafor")
+
+    # The whole value of this row is that it cannot be rewritten later.
+    # The database refuses, not the application -- so a direct SQL session
+    # is refused too.
+    with pytest.raises(Exception) as exc:
+        await db.execute(text(
+            "UPDATE offer_acceptances SET typed_name = 'Someone Else'"
+            " WHERE id = :i"), {"i": signed["acceptance_id"]})
+    assert "append-only" in str(exc.value)
+    await db.rollback()
+
+    with pytest.raises(Exception) as exc:
+        await db.execute(text("DELETE FROM offer_acceptances WHERE id = :i"),
+                         {"i": signed["acceptance_id"]})
+    assert "append-only" in str(exc.value)
+    await db.rollback()
+
+    row = (await db.execute(text(
+        "SELECT typed_name FROM offer_acceptances WHERE id = :i"),
+        {"i": signed["acceptance_id"]})).mappings().first()
+    assert row["typed_name"] == "Chinedu Okafor"
+
+
+@pytest.mark.asyncio
+async def test_a_scan_goes_on_a_new_row_that_supersedes_the_signature(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    signed = await offers.sign_offer(
+        db, token=candidate, response="accepted",
+        typed_name="Chinedu Okafor")
+
+    out = await offers.attach_signed_copy(
+        db, token=candidate, filename="letter.jpg",
+        content_type="image/jpeg", data=b"\xff\xd8\xff" + b"x" * 500)
+    assert out["acceptance_id"] != signed["acceptance_id"]
+
+    detail = await offers.acceptance_detail(db, application_id=application_id)
+    assert len(detail["history"]) == 2
+    first, second = detail["history"]
+    assert first["supersedes"] is None
+    assert second["supersedes"] == signed["acceptance_id"]
+    # The signature is carried forward, not lost behind the scan.
+    assert second["typed_name"] == first["typed_name"] == "Chinedu Okafor"
+    assert second["letter_digest"] == first["letter_digest"]
+    assert first["has_scan"] is False
+    assert second["has_scan"] is True
+    assert detail["acceptance"]["id"] == out["acceptance_id"]
+
+    # And the desk never sees where it sits on the server's disk.
+    assert "scan_path" not in detail["acceptance"]
+    assert detail["acceptance"]["scan_sha256"]
+
+
+@pytest.mark.asyncio
+async def test_a_scan_with_no_signature_behind_it_is_refused(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+
+    with pytest.raises(ValueError) as exc:
+        await offers.attach_signed_copy(
+            db, token=candidate, filename="letter.pdf",
+            content_type="application/pdf", data=b"%PDF-1.4 x")
+    assert "Sign the acceptance" in str(exc.value)
+
+    await offers.sign_offer(db, token=candidate, response="declined",
+                            typed_name="Chinedu Okafor")
+    with pytest.raises(ValueError) as exc:
+        await offers.attach_signed_copy(
+            db, token=candidate, filename="letter.pdf",
+            content_type="application/pdf", data=b"%PDF-1.4 x")
+    assert "declined" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_an_empty_or_unreadable_upload_is_refused_by_kind(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    await offers.sign_offer(db, token=candidate, response="accepted",
+                            typed_name="Chinedu Okafor")
+
+    with pytest.raises(ValueError) as exc:
+        await offers.attach_signed_copy(
+            db, token=candidate, filename="nothing.jpg",
+            content_type="image/jpeg", data=b"")
+    assert "empty" in str(exc.value)
+
+    with pytest.raises(ValueError) as exc:
+        await offers.attach_signed_copy(
+            db, token=candidate, filename="letter.docx", data=b"PK\x03\x04",
+            content_type="application/vnd.openxmlformats-officedocument"
+                         ".wordprocessingml.document")
+    assert "photograph or a PDF" in str(exc.value)
+
+    with pytest.raises(ValueError) as exc:
+        await offers.attach_signed_copy(
+            db, token=candidate, filename="huge.jpg",
+            content_type="image/jpeg",
+            data=b"x" * (offers.MAX_SCAN_BYTES + 1))
+    assert "MB" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_editing_the_letter_after_it_was_signed_is_visible(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    await offers.sign_offer(db, token=candidate, response="accepted",
+                            typed_name="Chinedu Okafor")
+
+    detail = await offers.acceptance_detail(db, application_id=application_id)
+    assert detail["letter_matches_signed"] is True
+    assert "is the letter that was signed" in detail["integrity_note"]
+
+    # Somebody changes the salary in the letter after the signature. The
+    # signed text is gone -- only its fingerprint remains, which is
+    # precisely how the office finds out.
+    await db.execute(text(
+        "UPDATE hiring_outcomes SET letter_body = letter_body ||"
+        " ' Salary revised.' WHERE application_id = :a"),
+        {"a": str(application_id)})
+    await db.commit()
+
+    after = await offers.acceptance_detail(db, application_id=application_id)
+    assert after["letter_matches_signed"] is False
+    assert "WARNING" in after["integrity_note"]
+
+
+@pytest.mark.asyncio
+async def test_rewrapping_the_letter_is_not_treated_as_a_change(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    await offers.sign_offer(db, token=candidate, response="accepted",
+                            typed_name="Chinedu Okafor")
+
+    # A digest that cried wolf on every reflow would be ignored within a
+    # week, and then it would not catch the real thing.
+    await db.execute(text(
+        "UPDATE hiring_outcomes"
+        "   SET letter_body = replace(letter_body, ' ', '  ')"
+        " WHERE application_id = :a"), {"a": str(application_id)})
+    await db.commit()
+
+    detail = await offers.acceptance_detail(db, application_id=application_id)
+    assert detail["letter_matches_signed"] is True
+
+
+@pytest.mark.asyncio
+async def test_time_on_a_policy_accumulates_and_is_clamped(db):
+    user = await _user(db)
+    code = await _one_required_policy(db, user)
+    application_id, candidate = await _letter_issued(db, user)
+
+    await offers.record_policy_open(db, token=candidate, policy_code=code,
+                                    seconds=40)
+    await offers.record_policy_open(db, token=candidate, policy_code=code,
+                                    seconds=90_000)        # a tab left open
+    row = (await db.execute(text(
+        "SELECT opens, seconds_on_screen, confirmed_at, first_opened_at,"
+        "       last_opened_at FROM offer_policy_reads"
+        " WHERE application_id = :a AND policy_code = :c"),
+        {"a": str(application_id), "c": code})).mappings().first()
+    assert row["opens"] == 2
+    # One row per policy, accumulating. The second report is clamped to an
+    # hour: a device that reports a day has not been read for a day.
+    assert row["seconds_on_screen"] == 40 + 3600
+    assert row["confirmed_at"] is None
+    assert row["last_opened_at"] >= row["first_opened_at"]
+
+    offer = await offers.offer_for_candidate(db, candidate)
+    seen = offer["policies"][0]
+    assert seen["opens"] == 2
+    assert seen["confirmed"] is False
+    assert "not a measure of reading" in offer["timing_note"]
+
+
+@pytest.mark.asyncio
+async def test_a_policy_that_is_not_required_reading_is_not_recordable(db):
+    user = await _user(db)
+    await _one_required_policy(db, user)
+    application_id, candidate = await _letter_issued(db, user)
+
+    # A code nobody was asked to read, and the code of a policy that was
+    # switched off: neither is confirmable, so neither can be used to get
+    # past the gate by confirming something that is not on the list.
+    for code in ("NOT-A-POLICY", "HB-05"):
+        with pytest.raises(LookupError) as exc:
+            await offers.record_policy_open(db, token=candidate,
+                                            policy_code=code,
+                                            seconds=10, confirm=True)
+        assert "not a policy you have been asked to read" in str(exc.value)
+
+    rows = (await db.execute(text(
+        "SELECT count(*) FROM offer_policy_reads WHERE application_id = :a"),
+        {"a": str(application_id)})).scalar()
+    assert rows == 0
+
+
+@pytest.mark.asyncio
+async def test_accepting_moves_the_application_and_leaves_a_trail(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    signed = await offers.sign_offer(
+        db, token=candidate, response="accepted",
+        typed_name="Chinedu Okafor",
+        where={"ip": "10.0.0.9", "user_agent": "a phone"})
+
+    status = (await db.execute(text(
+        "SELECT status FROM job_applications WHERE id = :i"),
+        {"i": str(application_id)})).scalar()
+    assert status == "accepted"
+
+    outcome = (await db.execute(text(
+        "SELECT candidate_response, responded_at, acceptance_id"
+        "  FROM hiring_outcomes WHERE application_id = :a"),
+        {"a": str(application_id)})).mappings().first()
+    assert outcome["candidate_response"] == "accepted"
+    assert outcome["responded_at"] is not None
+    assert str(outcome["acceptance_id"]) == signed["acceptance_id"]
+
+    event = (await db.execute(text(
+        "SELECT event_type, actor_label, detail FROM recruitment_events"
+        " WHERE application_id = :a AND event_type = 'offer_accepted'"),
+        {"a": str(application_id)})).mappings().first()
+    assert event["actor_label"] == "Chinedu Okafor"
+    assert event["detail"]["acceptance_id"] == signed["acceptance_id"]
+
+    # Where it was signed from is on the row, for the record.
+    row = (await db.execute(text(
+        "SELECT signed_ip, user_agent FROM offer_acceptances WHERE id = :i"),
+        {"i": signed["acceptance_id"]})).mappings().first()
+    assert row["signed_ip"] == "10.0.0.9"
+    assert row["user_agent"] == "a phone"
+
+
+@pytest.mark.asyncio
+async def test_a_drawn_signature_is_kept_but_the_typed_name_is_what_binds(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    png = (b"\x89PNG\r\n\x1a\n" + b"fake-but-well-formed-enough" * 4)
+
+    signed = await offers.sign_offer(
+        db, token=candidate, response="accepted",
+        typed_name="Chinedu Okafor", drawn_signature=png)
+
+    row = (await db.execute(text(
+        "SELECT typed_name, drawn_path, drawn_sha256, declaration"
+        "  FROM offer_acceptances WHERE id = :i"),
+        {"i": signed["acceptance_id"]})).mappings().first()
+    assert row["typed_name"] == "Chinedu Okafor"
+    assert row["drawn_path"] and row["drawn_sha256"]
+    assert row["declaration"] == offers.DECLARATION
+
+    detail = await offers.acceptance_detail(db, application_id=application_id)
+    # The desk is told there is one; it is not handed the server path.
+    assert detail["acceptance"]["has_drawn_signature"] is True
+    assert "drawn_path" not in detail["acceptance"]
+
+
+@pytest.mark.asyncio
+async def test_the_declaration_signed_is_stored_not_merely_referenced(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+    signed = await offers.sign_offer(
+        db, token=candidate, response="accepted",
+        typed_name="Chinedu Okafor")
+
+    stored = (await db.execute(text(
+        "SELECT declaration FROM offer_acceptances WHERE id = :i"),
+        {"i": signed["acceptance_id"]})).scalar()
+    # The words agreed to are on the row. If the wording in the code is
+    # changed next year, this acceptance still says what was agreed --
+    # which a reference to a constant would not.
+    assert stored == offers.DECLARATION
+    assert len(stored) > 40
+
+
+@pytest.mark.asyncio
+async def test_an_offer_answered_the_old_way_cannot_then_be_signed(db):
+    user = await _user(db)
+    application_id, candidate = await _letter_issued(db, user)
+
+    # The simple accept/decline route predates this one and is still
+    # mounted. Whichever answers first wins; the other is refused, so one
+    # decision cannot arrive twice by two different doors.
+    await hiring.record_candidate_response(
+        db, token=candidate, response="accepted")
+
+    offer = await offers.offer_for_candidate(db, candidate)
+    assert offer["already_responded"] == "accepted"
+    assert offer["can_sign"] is False
+
+    with pytest.raises(PermissionError):
+        await offers.sign_offer(db, token=candidate, response="accepted",
+                                typed_name="Chinedu Okafor")

@@ -2800,6 +2800,17 @@ CATEGORY_TRAINING = {
                 "compliance.",
          "mode": "workshop", "days": 1, "owner": "Quality Manager"},
     ],
+    "house_keeper": [
+        {"topic": "Cleaning schedules, approved agents and dilutions",
+         "why": "The wrong agent, or the right one at the wrong strength, "
+                "is a contamination risk dressed up as cleaning.",
+         "mode": "on_the_job", "days": 1, "owner": "Production Manager"},
+        {"topic": "Tool and equipment register: marked places, cycle "
+                  "counts and reporting a loss",
+         "why": "A tool is only findable because it goes back in the same "
+                "place, and only accounted for because a loss is reported.",
+         "mode": "on_the_job", "days": 1, "owner": "Production Manager"},
+    ],
     "store_keeper": [
         {"topic": "Goods receipt, quarantine and release",
          "why": "Unreleased stock must be impossible to pick, not merely "

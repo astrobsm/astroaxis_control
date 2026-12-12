@@ -280,6 +280,83 @@ PROFILES: dict[str, dict[str, Any]] = {
         },
     },
 
+    "house_keeper": {
+        "title": "House Keeper",
+        "department": "Factory Services",
+        "reports_to": "Production Manager",
+        "employment_type": "full_time",
+        "summary": (
+            "The house keeper keeps the factory clean, ordered and ready to "
+            "work in, and keeps the register of the tools and equipment the "
+            "factory runs on.\n\n"
+            "In a plant that makes wound-care products, housekeeping is not "
+            "tidiness for its own sake. A dusty surface, a tool left on a "
+            "line, a bin that was not emptied -- each is a route for "
+            "contamination into something that will be put on an open "
+            "wound. The post exists because that risk is controlled by "
+            "somebody whose job it is, not by whoever happens to notice.\n\n"
+            "The second half of the post is the tool and equipment "
+            "register: knowing what the factory owns, where each item is "
+            "kept and whether it is still there. This is deliberately "
+            "separate from the store keeper, who accounts for materials and "
+            "finished goods. Tools and equipment are this post's count; "
+            "stock is not."
+        ),
+        "responsibilities": (
+            "Clean the production, packing, store and office areas to the "
+            "written schedule, and record each clean as it is done.\n"
+            "Return every tool, trolley, container and piece of equipment "
+            "to its marked place at the end of each shift, so the next "
+            "shift starts from a known state.\n"
+            "Keep the tool and equipment register: every item the factory "
+            "holds, where it is kept, and its condition.\n"
+            "Count the tools and equipment to the agreed cycle, and report "
+            "anything missing, broken or unsafe the same day rather than "
+            "quietly replacing or hiding it.\n"
+            "Keep cleaning materials labelled, stored away from product and "
+            "used at the stated dilution; never decant a chemical into an "
+            "unlabelled container.\n"
+            "Keep walkways, exits, fire points and electrical panels clear "
+            "and unobstructed at all times.\n"
+            "Segregate and remove waste, including product waste, to the "
+            "agreed points so nothing accumulates in a working area.\n"
+            "Report any spill, leak, pest sighting, damaged surface or "
+            "broken fitting to the supervisor immediately, because each is "
+            "a contamination risk and not merely untidiness.\n"
+            "Work around production without interrupting it, and never "
+            "clean a running line or move a tool that is in use without "
+            "telling the operator."
+        ),
+        "requirements": (
+            "SSCE or equivalent; candidates with strong practical "
+            "housekeeping experience and no certificate will be "
+            "considered.\n"
+            "At least one year of cleaning, housekeeping or janitorial work, "
+            "preferably in a factory, hospital, hotel or other setting with "
+            "a written standard.\n"
+            "Able to read and sign a cleaning schedule and keep a simple "
+            "written register accurately.\n"
+            "Methodical: puts things back in the same place every time, "
+            "which is the whole of what makes a tool findable.\n"
+            "Honest about a missing or broken item. A tool reported missing "
+            "can be replaced; a tool quietly gone cannot be relied on when "
+            "somebody needs it.\n"
+            "Physically able to stand, bend, lift and work through a shift, "
+            "and willing to wear the protective clothing the area "
+            "requires.\n"
+            "Understands that this is a factory making a medical product, "
+            "and that cleaning here protects a patient."
+        ),
+        "screen_criteria": {
+            "min_qualification": "ssce",
+            "min_years": 1,
+            "licence_required": False,
+            "keywords": ["cleaning", "cleaner", "housekeeping",
+                         "janitorial", "hygiene", "sanitation",
+                         "housekeeper", "factory", "tools", "inventory"],
+        },
+    },
+
     "logistics_driver": {
         "title": "Driver / Logistics Assistant",
         "department": "Stores & Logistics",

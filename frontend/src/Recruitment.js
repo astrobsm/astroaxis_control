@@ -5,7 +5,9 @@ import {
 import { color, naira, radius, space } from './ui/theme';
 import { authedFetch } from './utils/api';
 import { mergeProfile } from './utils/jobProfile';
-import { MarkingDesk, QuestionWriter } from './RecruitmentPapers';
+import {
+  AcceptanceRecord, MarkingDesk, QuestionWriter,
+} from './RecruitmentPapers';
 
 /**
  * Recruitment and onboarding, from advertising a position to the signature
@@ -1728,6 +1730,7 @@ function Decide({ act, busy, openings }) {
   const [ranking, setRanking] = useState(null);
   const [deciding, setDeciding] = useState(null);
   const [letter, setLetter] = useState(null);
+  const [acceptance, setAcceptance] = useState(null);
 
   const load = useCallback(async () => {
     if (!openingId) { setRanking(null); return; }
@@ -1830,6 +1833,20 @@ function Decide({ act, busy, openings }) {
                         'Letter drafted. Read it before publishing.');
                       if (out) setLetter({ ...out, application_id: r.application_id, name: r.full_name });
                     }}>Letter</Btn>
+                    {/*
+                      Always offered, never conditional on a response being
+                      recorded: "did this person ever open the letter?" is
+                      the question somebody asks when nothing came back,
+                      and a button that appears only after an answer could
+                      not answer it.
+                    */}
+                    <Btn size="sm" variant="ghost"
+                      onClick={() => setAcceptance({
+                        application_id: r.application_id,
+                        name: r.full_name,
+                      })}>
+                      Acceptance
+                    </Btn>
                   </div>
                 );
               }} />
@@ -1860,6 +1877,14 @@ function Decide({ act, busy, openings }) {
         <LetterDialog letter={letter} busy={busy} act={act}
           onClose={() => setLetter(null)}
           onPublished={() => { setLetter(null); load(); }} />
+      )}
+
+      {acceptance && (
+        <AcceptanceRecord
+          applicationId={acceptance.application_id}
+          name={acceptance.name}
+          api={api}
+          onClose={() => setAcceptance(null)} />
       )}
     </>
   );
