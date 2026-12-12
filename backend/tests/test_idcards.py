@@ -661,3 +661,156 @@ async def test_the_list_says_which_cards_would_print_without_a_number(db):
     # is the obvious move and it is the wrong one.
     assert "Add their phone" in bad["contact_note"]
     assert "does not need reissuing" in bad["contact_note"]
+
+
+# ---------------------------------------------------------------------------
+# Putting a phone number in, from the card screen
+#
+# Nine of fourteen staff had none, so most cards printed a dash. The field
+# lives on the staff record, but the screen that reports it missing had no
+# way to set it -- and sending somebody to another module to fix a field
+# this screen complains about is how a complaint gets ignored.
+# ---------------------------------------------------------------------------
+
+def test_a_number_typed_any_reasonable_way_is_accepted():
+    """People paste numbers from their contacts; refusing a space is rude."""
+    for typed in ("08031234567", "0803 123 4567", "+2348031234567",
+                  "+234 803 123 4567", "234 803 123 4567",
+                  "(0803) 123-4567", "  08031234567  ",
+                  "8031234567"):
+        assert svc.normalise_staff_phone(typed) == "08031234567", typed
+
+
+def test_a_number_that_cannot_be_dialled_is_refused_with_a_reason():
+    """"Invalid phone number" tells somebody staring at 11 digits nothing."""
+    for typed in ("0803123", "080312345678", "abc", "", "   "):
+        with pytest.raises(ValueError) as exc:
+            svc.normalise_staff_phone(typed)
+        assert str(exc.value).strip()
+
+    with pytest.raises(ValueError) as exc:
+        svc.normalise_staff_phone("+234 803 123 45")
+    # Says which part is wrong and by how much.
+    assert "10 digits after the 234" in str(exc.value)
+
+    with pytest.raises(ValueError) as exc:
+        svc.normalise_staff_phone("+1 415 555 0100")
+    assert "outside Nigeria" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_setting_the_phone_puts_it_on_the_card_without_reissuing(db):
+    admin = await _admin(db)
+    await _use_test_prefix(db)
+    sid = await _person(db, phone=None)
+    out = await svc.issue_card(db, staff_id=sid, user=admin, grp="PRD")
+    card_id = out["card_id"]
+    before = (await db.execute(text(
+        "SELECT token_hash FROM staff_id_cards WHERE id = :i"),
+        {"i": str(card_id)})).scalar()
+
+    res = await svc.set_staff_phone(db, staff_id=sid, phone="0803 123 4567",
+                                    user=admin)
+    assert res["phone"] == "08031234567"
+    assert res["changed"] is True
+    assert res["previous"] is None
+    # The note must say the card still works -- "update and reprint" reads
+    # like it might need a new card, and reissuing is the wrong move.
+    assert "not been reissued" in res["note"]
+
+    assert await _printed_contact(db, card_id) == "08031234567"
+    after = (await db.execute(text(
+        "SELECT token_hash, revoked_at FROM staff_id_cards WHERE id = :i"),
+        {"i": str(card_id)})).mappings().first()
+    assert after["token_hash"] == before
+    assert after["revoked_at"] is None
+
+    rows = await svc.list_cards(db, staff_id=sid)
+    assert rows[0]["has_contact"] is True
+    assert rows[0]["contact"] == "08031234567"
+
+
+@pytest.mark.asyncio
+async def test_two_people_sharing_a_number_is_flagged_not_refused(db):
+    """Two people genuinely can share a phone. A typo is likelier."""
+    admin = await _admin(db)
+    first = await _person(db, first="Ngozi", phone="08031234567")
+    second = await _person(db, first="Emeka", phone=None)
+
+    res = await svc.set_staff_phone(db, staff_id=second,
+                                    phone="08031234567", user=admin)
+    assert res["ok"] is True
+    assert res["shared_with"] == "Ngozi Test"
+    assert "already has this number" in res["note"]
+    # Saved, not blocked.
+    stored = (await db.execute(text("SELECT phone FROM staff WHERE id = :i"),
+                               {"i": str(second)})).scalar()
+    assert stored == "08031234567"
+    assert first  # the other record is untouched
+
+
+@pytest.mark.asyncio
+async def test_setting_a_phone_touches_nothing_else_on_the_staff_record(db):
+    """Reachable with the idCards grant, so it must not be a staff editor."""
+    admin = await _admin(db)
+    sid = await _person(db, first="Chidi", last="Nwosu",
+                        position="Operator", phone=None)
+    before = (await db.execute(text(
+        "SELECT employee_id, first_name, last_name, position, is_active"
+        "  FROM staff WHERE id = :i"), {"i": str(sid)})).mappings().first()
+
+    await svc.set_staff_phone(db, staff_id=sid, phone="08099999999",
+                              user=admin)
+
+    after = (await db.execute(text(
+        "SELECT employee_id, first_name, last_name, position, is_active"
+        "  FROM staff WHERE id = :i"), {"i": str(sid)})).mappings().first()
+    assert dict(after) == dict(before)
+
+
+@pytest.mark.asyncio
+async def test_a_phone_cannot_be_set_for_somebody_who_does_not_exist(db):
+    admin = await _admin(db)
+    with pytest.raises(LookupError):
+        await svc.set_staff_phone(db, staff_id=uuid.uuid4(),
+                                  phone="08031234567", user=admin)
+
+
+@pytest.mark.asyncio
+async def test_a_clash_is_found_across_the_formats_records_actually_hold(db):
+    """The bug this test exists for.
+
+    The first version compared the stored digits against the new number
+    with its leading zero stripped -- so "08031234567" never matched
+    "08031234567", and the warning never fired. Records hold a mix of
+    "0803...", "+234 803 ..." and "234803..." for the same line, which is
+    exactly when somebody needs to be told.
+    """
+    admin = await _admin(db)
+    for stored in ("08031234567", "+234 803 123 4567", "234 803 123 4567",
+                   "0803-123-4567"):
+        holder = await _person(db, first="Ngozi", phone=stored)
+        newcomer = await _person(db, first="Emeka", phone=None)
+        res = await svc.set_staff_phone(db, staff_id=newcomer,
+                                        phone="08031234567", user=admin)
+        assert res["shared_with"] == "Ngozi Test", stored
+        await db.execute(text("DELETE FROM staff WHERE id IN (:a, :b)"),
+                         {"a": str(holder), "b": str(newcomer)})
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_short_stored_value_is_not_treated_as_a_match(db):
+    """A record holding junk must not produce a false clash.
+
+    right('4567', 10) is '4567', which cannot equal a ten-digit string, so
+    the comparison alone is enough -- an explicit length guard was written
+    here first, found to be unreachable by mutating it, and removed rather
+    than left as a condition that looks load-bearing and is not.
+    """
+    admin = await _admin(db)
+    await _person(db, first="Ngozi", phone="4567")
+    newcomer = await _person(db, first="Emeka", phone=None)
+    res = await svc.set_staff_phone(db, staff_id=newcomer,
+                                    phone="08031234567", user=admin)
+    assert res["shared_with"] is None

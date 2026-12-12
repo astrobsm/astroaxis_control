@@ -578,6 +578,107 @@ async def card_token(session: AsyncSession, *, card_id) -> str:
     return token
 
 
+# ---------------------------------------------------------------------------
+# The contact number
+# ---------------------------------------------------------------------------
+
+def normalise_staff_phone(value):
+    """A Nigerian mobile number, in one shape, or a refusal saying why.
+
+    Returns the number to store. Raises ValueError with a sentence a person
+    can act on -- "that is not a valid phone number" tells somebody staring
+    at eleven digits nothing at all.
+
+    Stored as 0XXXXXXXXXX because that is what somebody in Enugu reads off
+    a card and dials. +234 is accepted and converted; a number typed with
+    spaces, dashes or brackets is cleaned rather than refused, because
+    people paste numbers from contacts.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        raise ValueError("Type the phone number.")
+
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    plus = raw.lstrip().startswith("+")
+
+    if digits.startswith("234") and (plus or len(digits) >= 13):
+        rest = digits[3:]
+        if len(rest) != 10:
+            raise ValueError(
+                f"A +234 number has 10 digits after the 234. {raw!r} has "
+                f"{len(rest)}.")
+        return "0" + rest
+
+    if len(digits) == 11 and digits.startswith("0"):
+        return digits
+
+    if len(digits) == 10 and not digits.startswith("0"):
+        # 8031234567 -- the leading zero left off, which happens constantly.
+        return "0" + digits
+
+    raise ValueError(
+        f"A Nigerian mobile number is 11 digits starting 0, or +234 and 10 "
+        f"digits. {raw!r} has {len(digits)} digit(s). If this is a number "
+        "from outside Nigeria, record it on the staff record instead.")
+
+
+async def set_staff_phone(session: AsyncSession, *, staff_id, phone,
+                          user) -> dict:
+    """Set a staff member's phone, so their card can print a contact.
+
+    Narrow on purpose. This is reachable with the idCards grant and it
+    writes ONE column; it is not a route into editing staff records.
+
+    The card is NOT reissued. The card prints the live number, so the next
+    print carries it -- and reissuing would derive a new QR and stop any
+    printed copy already in a wallet from verifying, which is a serious
+    thing to do over a phone number.
+    """
+    row = (await session.execute(text(
+        "SELECT id, first_name, last_name, phone FROM staff WHERE id = :i"),
+        {"i": str(staff_id)})).mappings().first()
+    if not row:
+        raise LookupError("That staff member does not exist.")
+
+    cleaned = normalise_staff_phone(phone)
+    before = (row["phone"] or "").strip()
+
+    # Compared on the last ten digits at BOTH ends. Records hold a mix of
+    # "08031234567" and "+234 803 123 4567" for the same line, and a
+    # comparison that normalised only one side would never find a clash --
+    # which is the whole thing this is for.
+    clash = (await session.execute(text(
+        "SELECT first_name, last_name FROM staff"
+        " WHERE id <> :i"
+        "   AND right(regexp_replace(coalesce(phone, ''), '[^0-9]', '',"
+        "                            'g'), 10) = :d"),
+        {"i": str(staff_id), "d": cleaned[-10:]}
+    )).mappings().first()
+
+    await session.execute(text(
+        "UPDATE staff SET phone = :p WHERE id = :i"),
+        {"p": cleaned, "i": str(staff_id)})
+    await session.commit()
+
+    name = _full_name(dict(row))
+    note = (f"{name} will print {cleaned} on their card from the next print. "
+            "The card has not been reissued and its QR still works.")
+    if clash:
+        other = " ".join(x for x in (clash["first_name"], clash["last_name"])
+                         if x)
+        # Not refused: two people genuinely can share a phone. But said,
+        # because the likelier explanation is a typo.
+        note += (f" Note: {other} already has this number. If that is not "
+                 "deliberate, one of them is wrong.")
+
+    return {"ok": True, "staff_id": str(staff_id), "phone": cleaned,
+            "changed": cleaned != before, "previous": before or None,
+            "shared_with": " ".join(
+                x for x in (clash["first_name"], clash["last_name"]) if x)
+            if clash else None,
+            "note": note}
+
+
 async def roster(session: AsyncSession) -> list[dict]:
     """Everybody who could be carded, with what is missing."""
     rows = (await session.execute(text("""

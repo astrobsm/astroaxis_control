@@ -322,6 +322,29 @@ async def revoke(card_id: UUID, body: RevokeIn,
         raise _bad(exc)
 
 
+class StaffPhoneIn(BaseModel):
+    phone: str = Field(..., max_length=40)
+
+
+@router.post("/staff/{staff_id}/phone")
+async def set_staff_phone(staff_id: UUID, body: StaffPhoneIn,
+                          session: AsyncSession = Depends(get_session),
+                          user: User = Depends(may_manage)):
+    """Record a staff member's phone so their card can print a contact.
+
+    Here, rather than only in the staff module, because this is the screen
+    that reports the number missing. Sending somebody elsewhere to fix a
+    field this screen complains about is how a complaint gets ignored.
+
+    Sets one column. The card is not reissued and its QR is untouched.
+    """
+    try:
+        return await svc.set_staff_phone(session, staff_id=staff_id,
+                                         phone=body.phone, user=user)
+    except Exception as exc:
+        raise _bad(exc)
+
+
 # ---------------------------------------------------------------------------
 # Printing
 # ---------------------------------------------------------------------------

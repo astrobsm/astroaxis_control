@@ -80,6 +80,7 @@ export default function IdCards({ notify, currentUser }) {
   const [busy, setBusy] = useState(false);
   const [issuing, setIssuing] = useState(null);
   const [photoFor, setPhotoFor] = useState(null);
+  const [phoneFor, setPhoneFor] = useState(null);
   const [picked, setPicked] = useState({});
 
   const say = useCallback((msg, tone) => {
@@ -158,6 +159,7 @@ export default function IdCards({ notify, currentUser }) {
                   { key: 'photo', label: '' },
                   { key: 'name', label: 'Name' },
                   { key: 'position', label: 'Position' },
+                  { key: 'phone', label: 'Contact' },
                   { key: 'staff_no', label: 'Staff ID' },
                   { key: 'card', label: 'Card' },
                   { key: 'do', label: '', align: 'right' },
@@ -166,6 +168,16 @@ export default function IdCards({ notify, currentUser }) {
                 empty="No active staff records."
                 render={(r, c) => {
                   if (c.key === 'photo') return <Avatar staffId={r.id} has={r.has_photo} />;
+                  if (c.key === 'phone') return (
+                    (r.phone || '').trim()
+                      ? <span style={{ fontSize: 13 }}>{r.phone}</span>
+                      : (
+                        <Btn size="sm" variant="ghost"
+                          onClick={() => setPhoneFor(r)}>
+                          Add phone
+                        </Btn>
+                      )
+                  );
                   if (c.key === 'name') return <strong>{r.full_name}</strong>;
                   if (c.key === 'position') return r.position || '—';
                   if (c.key === 'staff_no') return r.staff_no || <span style={{ color: color.textMuted }}>not allocated</span>;
@@ -218,10 +230,11 @@ export default function IdCards({ notify, currentUser }) {
               title={`${cards.filter((r) => !r.has_contact).length} card(s) `
                 + 'would print with no contact number'}>
               Those staff have no phone on their record, so the card prints
-              a dash where the number goes. Add the phone on the staff
-              record and print again &mdash; the card does <strong>not</strong>
-              {' '}need reissuing, and reissuing would mint a new QR and stop
-              any copy already in their wallet from verifying.
+              a dash where the number goes. Use <strong>Add phone</strong> in
+              the Contact column, then print again &mdash; the card does{' '}
+              <strong>not</strong> need reissuing, and reissuing would mint a
+              new QR and stop any copy already in their wallet from
+              verifying.
             </Banner>
           )}
           {!cards ? <Skeleton h={160} /> : (
@@ -247,10 +260,13 @@ export default function IdCards({ notify, currentUser }) {
                   r.has_contact
                     ? <span style={{ fontSize: 13 }}>{r.contact}</span>
                     : (
-                      <span title={r.contact_note}
-                        style={{ fontSize: 12.5, color: color.warning }}>
-                        none on file
-                      </span>
+                      <Btn size="sm" variant="ghost"
+                        onClick={() => setPhoneFor({
+                          id: r.staff_id, full_name: r.full_name,
+                          staff_no: r.staff_no,
+                        })}>
+                        Add phone
+                      </Btn>
                     )
                 );
                 if (c.key === 'status') return (
@@ -297,6 +313,31 @@ export default function IdCards({ notify, currentUser }) {
             }),
             'Card settings saved.',
           )} />
+      )}
+
+      {phoneFor && (
+        <PhoneDialog
+          person={phoneFor}
+          busy={busy}
+          onClose={() => setPhoneFor(null)}
+          onSave={async (phone) => {
+            setBusy(true);
+            try {
+              const out = await api(`/staff/${phoneFor.id}/phone`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ phone }),
+              });
+              say(out.note, out.shared_with ? 'warning' : 'success');
+              setPhoneFor(null);
+              await load();
+              return null;
+            } catch (e) {
+              return e.message;
+            } finally {
+              setBusy(false);
+            }
+          }} />
       )}
 
       {photoFor && (
@@ -351,6 +392,75 @@ function Modal({ title, children, onClose }) {
     </div>
   );
 }
+
+/**
+ * The phone box.
+ *
+ * On this screen because this is the screen that reports the number
+ * missing. Sending somebody to another module to fix a field this screen
+ * complains about is how a complaint gets ignored -- nine of the fourteen
+ * staff had no phone, and every one of their cards printed a dash.
+ *
+ * Saving does NOT reissue the card. The card prints the live number, so
+ * the next print carries it; reissuing would derive a new QR and stop the
+ * printed copy in their wallet from verifying, which is a serious thing to
+ * do over a phone number. The dialog says so, because "update and reprint"
+ * reads like it might need a new card.
+ */
+function PhoneDialog({ person, busy, onClose, onSave }) {
+  const [phone, setPhone] = useState('');
+  const [problem, setProblem] = useState('');
+
+  const save = async () => {
+    setProblem('');
+    const err = await onSave(phone);
+    if (err) setProblem(err);
+  };
+
+  return (
+    <Modal title={`Contact number \u2014 ${person.full_name}`} onClose={onClose}>
+      <Banner tone="info" title="This does not replace their card">
+        The card prints whatever number is on the record at the time it is
+        printed. Save this, print the card again, and the number is on it.
+        The card is <strong>not</strong> reissued and its QR keeps working,
+        so any copy already in their wallet still verifies.
+      </Banner>
+
+      <div style={{ marginTop: space(2) }}>
+        <Label>Phone number</Label>
+        <input
+          value={phone}
+          onChange={(e) => { setPhone(e.target.value); setProblem(''); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && phone.trim()) save(); }}
+          style={inputStyle}
+          placeholder="0803 123 4567"
+          inputMode="tel"
+          autoComplete="off"
+          autoFocus />
+        <Note>
+          11 digits starting 0, or +234 and 10 digits. Spaces, dashes and
+          brackets are fine &mdash; paste it from your contacts if that is
+          easier.
+        </Note>
+        {problem && (
+          <div style={{ marginTop: space(1) }}>
+            <Banner tone="danger" title="That number was not accepted">
+              {problem}
+            </Banner>
+          </div>
+        )}
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: space(2) }}>
+        <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
+        <Btn disabled={busy || !phone.trim()} onClick={save}>
+          {busy ? 'Saving...' : 'Save the number'}
+        </Btn>
+      </div>
+    </Modal>
+  );
+}
+
 
 function IssueDialog({ person, groups, busy, onClose, onIssue }) {
   const replacing = person.card_status !== 'none';
