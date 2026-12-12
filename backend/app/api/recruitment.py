@@ -363,6 +363,27 @@ async def list_opening_categories(opening_id: UUID,
     return await svc.list_opening_categories(session, opening_id=opening_id)
 
 
+@router.get("/openings/{opening_id}/share-message")
+async def current_share_message(opening_id: UUID,
+                                session: AsyncSession = Depends(get_session),
+                                user: User = Depends(may_recruit)):
+    """The advert's message as it reads TODAY, naming every position.
+
+    The message stored at publish time is a record of what was sent. It
+    goes stale the moment a position is added or removed, and this advert's
+    positions have changed since. This rebuilds it.
+
+    The link is NOT in the result, and cannot be: it is shown once and only
+    its fingerprint is stored. Obtaining one from the server means
+    reissuing, which stops the link already in circulation from working.
+    The holder pastes their own link over the placeholder.
+    """
+    try:
+        return await svc.current_share_message(session, opening_id=opening_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.post("/openings/{opening_id}/categories")
 async def add_opening_category(opening_id: UUID, body: OpeningCategoryIn,
                                request: Request,

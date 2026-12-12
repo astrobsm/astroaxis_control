@@ -44,6 +44,8 @@ from typing import Any, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.job_profiles import PROFILES
+
 # ---------------------------------------------------------------------------
 # Vocabulary
 # ---------------------------------------------------------------------------
@@ -70,6 +72,22 @@ STAFF_CATEGORIES = {
 
 EMPLOYMENT_TYPES = ("full_time", "part_time", "contract", "internship",
                     "nysc", "locum")
+
+
+def default_job_title(category: str) -> str:
+    """The job title to advertise when nobody typed one.
+
+    The STAFF_CATEGORIES label is written to be unambiguous in a dropdown
+    -- "House keeper (factory housekeeping)", "Support services (cleaning,
+    security)" -- which is exactly wrong on a public advert, where it reads
+    as though the company could not decide what the post is called. The
+    job profile carries a real title, so use that and keep the label for
+    the dropdown it was written for.
+    """
+    profile = PROFILES.get(category) or {}
+    return (profile.get("title") or "").strip() or STAFF_CATEGORIES.get(
+        category, category)
+
 
 # The ladder a Nigerian application form produces. Ranked so "HND" and
 # "B.Sc" can be compared at all; the ranking is deliberately flat between
@@ -236,7 +254,7 @@ async def create_opening(session: AsyncSession, *, data: dict, user) -> dict:
     # Blank means "use the category name", which is what the form promises.
     # Strip BEFORE falling back, so a field holding only spaces counts as
     # blank rather than stripping down to nothing after the fallback is past.
-    title = (data.get("title") or "").strip() or STAFF_CATEGORIES[category]
+    title = (data.get("title") or "").strip() or default_job_title(category)
     if len(title) < 3:
         raise ValueError("A job title needs at least three characters.")
 
@@ -387,7 +405,7 @@ async def add_opening_category(session: AsyncSession, *, opening_id,
         raise ValueError(
             f"{STAFF_CATEGORIES[category]} is already on this advert.")
 
-    title = (data.get("title") or "").strip() or STAFF_CATEGORIES[category]
+    title = (data.get("title") or "").strip() or default_job_title(category)
     if len(title) < 3:
         raise ValueError("A job title needs at least three characters.")
 
@@ -453,8 +471,8 @@ async def update_opening_category(session: AsyncSession, *, opening_id,
     changed = []
 
     if "title" in data:
-        title = (data.get("title") or "").strip() or STAFF_CATEGORIES[
-            staff_category]
+        title = (data.get("title") or "").strip() or default_job_title(
+            staff_category)
         if len(title) < 3:
             raise ValueError("A job title needs at least three characters.")
         sets.append("title = :title")
@@ -609,24 +627,78 @@ def _public_base() -> str:
             or "https://astroaxis-control.com").rstrip("/")
 
 
-def build_share_message(*, opening: dict, link: str) -> str:
+# What stands where the link goes when the message is rebuilt after
+# publishing. The server cannot write the real link back -- see
+# current_share_message -- and a message that silently had no link in it
+# would be pasted into a group as it stands.
+LINK_PLACEHOLDER = "<<PASTE YOUR APPLICATION LINK HERE>>"
+
+
+def build_share_message(*, opening: dict, link: str,
+                        positions: Optional[list[dict]] = None) -> str:
     """The message that carries the link.
 
-    It names the category of staff wanted in its first line, because this is
-    pasted into groups where the reader decides in one glance whether it
-    concerns them, and "we are recruiting" concerns nobody.
+    It names the work wanted in its first line, because this is pasted into
+    groups where the reader decides in one glance whether it concerns them,
+    and "we are recruiting" concerns nobody.
+
+    SEVERAL POSITIONS, ONE MESSAGE
+    ------------------------------
+    An advert may carry several positions behind one link. The message must
+    name all of them: somebody who reads "VACANCY: SALES REPRESENTATIVE",
+    decides it is not for them and scrolls past has not been told that the
+    same link is also hiring a store keeper. That is not a cosmetic loss --
+    it is the whole reason the position picker exists on the form.
+
+    The leading position keeps its full detail, because that is the post
+    the advert was written around and a message of six summaries is one
+    nobody finishes. The others are listed with their title and how many
+    are wanted, which is what a reader needs in order to open the link.
     """
-    cat = STAFF_CATEGORIES.get(opening.get("staff_category") or "",
-                               opening.get("staff_category") or "staff")
+    rows = [p for p in (positions or []) if p.get("staff_category")]
+    lead = next((p for p in rows if p.get("is_primary")), None)
+
+    def _label(p):
+        return (p.get("category_label")
+                or STAFF_CATEGORIES.get(p.get("staff_category") or "",
+                                        p.get("staff_category") or "staff"))
+
+    others = [p for p in rows if p is not lead]
+
+    if others:
+        # Several posts behind one link. The headline says so rather than
+        # naming one of them and burying the rest.
+        headline = f"*VACANCIES: {len(rows)} POSITIONS*"
+    else:
+        cat = _label(lead) if lead else STAFF_CATEGORIES.get(
+            opening.get("staff_category") or "",
+            opening.get("staff_category") or "staff")
+        headline = f"*VACANCY: {cat.upper()}*"
+
     lines = [
-        f"*VACANCY: {cat.upper()}*",
+        headline,
         f"Bonnesante Medicals, {opening.get('location') or 'Enugu'}",
         "",
-        f"Position: {opening.get('title')}",
     ]
-    n = opening.get("positions") or 1
-    if n > 1:
-        lines.append(f"Openings: {n}")
+
+    if others:
+        lines.append("*Positions open*")
+        for p in rows:
+            n = p.get("positions") or 1
+            title = p.get("title") or _label(p)
+            lines.append(f"- {title}"
+                         + (f" ({n} openings)" if n > 1 else " (1 opening)"))
+        lines.append("")
+        lines.append("One application link covers all of them. Choose the "
+                     "position you are applying for on the form.")
+        lines.append("")
+        lines.append(f"*{opening.get('title')}* -- details")
+    else:
+        lines.append(f"Position: {opening.get('title')}")
+        n = opening.get("positions") or 1
+        if n > 1:
+            lines.append(f"Openings: {n}")
+
     etype = (opening.get("employment_type") or "").replace("_", " ")
     if etype:
         lines.append(f"Engagement: {etype}")
@@ -636,6 +708,9 @@ def build_share_message(*, opening: dict, link: str) -> str:
         lines += ["", opening["summary"].strip()]
     if opening.get("requirements"):
         lines += ["", "*Requirements*", opening["requirements"].strip()]
+    if others:
+        lines += ["", "The requirements for the other positions are shown "
+                      "on the application form when you choose one."]
     if opening.get("closes_on"):
         lines += ["", f"Applications close: {opening['closes_on']}"]
     lines += [
@@ -647,6 +722,64 @@ def build_share_message(*, opening: dict, link: str) -> str:
         "Bonnesante Medicals does not charge any fee to apply.",
     ]
     return "\n".join(lines)
+
+
+async def current_share_message(session: AsyncSession, *, opening_id,
+                                link: Optional[str] = None) -> dict:
+    """The message as it would read TODAY, for an advert already published.
+
+    WHY THE LINK IS NOT IN IT
+    -------------------------
+    The application link is shown once and only its fingerprint is stored,
+    so this cannot put the real one back. The only way to obtain a working
+    link from the server is to reissue -- and reissuing mints a new token
+    and stops the one already in circulation from working, which would
+    silently break the copy sitting in somebody's WhatsApp. Six people have
+    opened the link on this advert.
+
+    So the rebuilt message carries a placeholder, and whoever holds the
+    link puts it back themselves. That is a small inconvenience in exchange
+    for never destroying a live link to fix a wording.
+    """
+    opening = await _opening_row(session, opening_id)
+    positions = await list_opening_categories(session, opening_id=opening_id)
+    message = build_share_message(
+        opening=opening, link=link or LINK_PLACEHOLDER, positions=positions)
+
+    sent = opening.get("share_message") or ""
+    return {
+        "ref": opening["ref"],
+        "message": message,
+        "placeholder": LINK_PLACEHOLDER,
+        "has_link": bool(link),
+        "positions": [
+            {"staff_category": p["staff_category"], "title": p["title"],
+             "positions": p["positions"], "is_primary": p["is_primary"]}
+            for p in positions
+        ],
+        "differs_from_sent": bool(sent) and _without_link(sent) != _without_link(message),
+        "note": (
+            "This is how the advert reads now. The link is not in it: a "
+            "link is shown once and cannot be recovered, and reissuing one "
+            "to rebuild a message would stop the link already in "
+            "circulation from working. Paste your existing link in place "
+            f"of {LINK_PLACEHOLDER}."),
+    }
+
+
+def _without_link(message: str) -> str:
+    """The message with whatever stands where the link goes removed.
+
+    So that "has this advert changed?" is not answered "yes" merely because
+    one copy holds a token and the other holds the placeholder.
+    """
+    out = []
+    for line in (message or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("http") or stripped == LINK_PLACEHOLDER:
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 async def _opening_row(session: AsyncSession, opening_id) -> dict:
@@ -678,7 +811,9 @@ async def publish_opening(session: AsyncSession, *, opening_id, user,
 
     token = new_token()
     link = f"{_public_base()}/apply/{token}"
-    message = build_share_message(opening=opening, link=link)
+    positions = await list_opening_categories(session, opening_id=opening_id)
+    message = build_share_message(opening=opening, link=link,
+                                  positions=positions)
     await session.execute(text("""
         UPDATE job_openings
            SET status = 'open',

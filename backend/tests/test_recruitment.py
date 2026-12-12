@@ -969,3 +969,138 @@ def test_screening_thresholds_are_normalised_not_defaulted():
     assert svc.clean_screen_criteria({"min_qualification": "nonsense"}) == {}
     assert svc.clean_screen_criteria(None) == {}
     assert svc.clean_screen_criteria({"licence_required": False}) == {}
+
+
+# ---------------------------------------------------------------------------
+# The message that carries the link
+#
+# This text is pasted into WhatsApp groups. Nobody reviews it there and
+# nobody can edit it once sent, so what it leaves out is what the reader
+# never learns. The advert may carry several positions behind one link --
+# a message naming one of them hides the rest, and the position picker on
+# the form then has nothing to pick between for the people who never
+# opened it.
+# ---------------------------------------------------------------------------
+
+def _opening(**extra):
+    base = {
+        "ref": "BSM-JOB-2026-0001", "title": "Sales Representative",
+        "staff_category": "sales_representative", "location": "Enugu",
+        "employment_type": "full_time", "department": "Sales & Marketing",
+        "summary": "Sells wound-care products.",
+        "requirements": "ND, HND or B.Sc.", "positions": 3,
+        "closes_on": None,
+    }
+    base.update(extra)
+    return base
+
+
+def _pos(cat, title, n, primary=False):
+    return {"staff_category": cat, "title": title, "positions": n,
+            "is_primary": primary}
+
+
+def test_a_one_position_advert_reads_exactly_as_it_always_did():
+    """Every link already in circulation must behave as it did."""
+    msg = svc.build_share_message(
+        opening=_opening(), link="https://example.test/apply/TOKEN",
+        positions=[_pos("sales_representative", "Sales Representative", 3,
+                        True)])
+    assert msg.startswith("*VACANCY: SALES REPRESENTATIVE*")
+    assert "Position: Sales Representative" in msg
+    assert "Openings: 3" in msg
+    assert "VACANCIES" not in msg
+
+
+def test_the_message_still_works_when_nobody_passed_the_positions():
+    """The old call signature, which other code may still use."""
+    msg = svc.build_share_message(
+        opening=_opening(), link="https://example.test/apply/TOKEN")
+    assert msg.startswith("*VACANCY: SALES REPRESENTATIVE*")
+    assert "BSM-JOB-2026-0001" in msg
+
+
+def test_several_positions_are_all_named_in_the_message():
+    msg = svc.build_share_message(
+        opening=_opening(), link="https://example.test/apply/TOKEN",
+        positions=[
+            _pos("sales_representative", "Sales Representative", 3, True),
+            _pos("production_operator", "Production Operator", 4),
+            _pos("house_keeper", "House Keeper", 1),
+        ])
+    # The headline must not name one post and bury the others: somebody who
+    # reads "VACANCY: SALES REPRESENTATIVE", decides it is not for them and
+    # scrolls past has not been told a house keeper is also wanted.
+    assert msg.startswith("*VACANCIES: 3 POSITIONS*")
+    for title in ("Sales Representative", "Production Operator",
+                  "House Keeper"):
+        assert title in msg, title
+    assert "- Production Operator (4 openings)" in msg
+    assert "- House Keeper (1 opening)" in msg
+    assert "One application link covers all of them" in msg
+
+
+def test_the_leading_position_keeps_its_detail_and_the_rest_do_not():
+    """A message of six full summaries is one nobody finishes."""
+    msg = svc.build_share_message(
+        opening=_opening(), link="https://example.test/apply/TOKEN",
+        positions=[
+            _pos("sales_representative", "Sales Representative", 3, True),
+            _pos("house_keeper", "House Keeper", 1),
+        ])
+    assert "Sells wound-care products." in msg
+    assert "*Requirements*" in msg
+    assert "shown on the application form when you choose one" in msg
+
+
+def test_the_message_never_loses_the_reference_or_the_fee_warning():
+    """Both carry weight: one for enquiries, one against recruitment fraud."""
+    for positions in (
+        [_pos("sales_representative", "Sales Representative", 3, True)],
+        [_pos("sales_representative", "Sales Representative", 3, True),
+         _pos("house_keeper", "House Keeper", 1)],
+        None,
+    ):
+        msg = svc.build_share_message(
+            opening=_opening(), link="https://example.test/apply/TOKEN",
+            positions=positions)
+        assert "Quote reference BSM-JOB-2026-0001" in msg
+        assert "does not charge any fee to apply" in msg
+        assert "https://example.test/apply/TOKEN" in msg
+
+
+def test_a_rebuilt_message_says_where_the_link_goes():
+    """The server cannot put a link back, so it must not pretend to."""
+    msg = svc.build_share_message(
+        opening=_opening(), link=svc.LINK_PLACEHOLDER,
+        positions=[_pos("sales_representative", "Sales Representative", 3,
+                        True)])
+    assert svc.LINK_PLACEHOLDER in msg
+    # Loud enough that nobody pastes this into a group without noticing.
+    assert svc.LINK_PLACEHOLDER.upper() == svc.LINK_PLACEHOLDER
+    assert "Apply here" in msg
+
+
+def test_comparing_two_copies_ignores_which_link_each_carries():
+    """Otherwise every advert reports itself as changed, forever."""
+    positions = [_pos("sales_representative", "Sales Representative", 3,
+                      True)]
+    sent = svc.build_share_message(
+        opening=_opening(), link="https://example.test/apply/OLDTOKEN",
+        positions=positions)
+    rebuilt = svc.build_share_message(
+        opening=_opening(), link=svc.LINK_PLACEHOLDER, positions=positions)
+    assert sent != rebuilt
+    assert svc._without_link(sent) == svc._without_link(rebuilt)
+
+    # And a real change is still a change.
+    changed = svc.build_share_message(
+        opening=_opening(), link=svc.LINK_PLACEHOLDER,
+        positions=positions + [_pos("house_keeper", "House Keeper", 1)])
+    assert svc._without_link(changed) != svc._without_link(sent)
+
+
+def test_the_placeholder_is_not_mistaken_for_a_link():
+    """It must not look like a URL: a reader scanning for one would send it."""
+    assert not svc.LINK_PLACEHOLDER.lower().startswith("http")
+    assert "://" not in svc.LINK_PLACEHOLDER

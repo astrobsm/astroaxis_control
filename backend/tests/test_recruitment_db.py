@@ -1069,12 +1069,19 @@ async def test_every_optional_filter_actually_runs(db):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_a_blank_job_title_becomes_the_category_name(db):
+async def test_a_blank_job_title_becomes_the_standard_title(db):
     """What the form promises, proved against a stored row.
 
     The request model used to require a title, so this path was unreachable
     from the screen: the person left the field blank, as the hint invited,
     and got a validation error naming a field they had been told to skip.
+
+    The default is the JOB PROFILE's title, not the dropdown label. The
+    labels are written to be unambiguous in a list -- "House keeper
+    (factory housekeeping)", "Support services (cleaning, security)" --
+    and a public advert headed with one reads as though the company could
+    not decide what the post is called. The title goes in the message that
+    is pasted into WhatsApp groups, so it has to be the name of a job.
     """
     user = await _user(db)
     for sent in ({}, {"title": ""}, {"title": "   "}):
@@ -1084,7 +1091,22 @@ async def test_a_blank_job_title_becomes_the_category_name(db):
         stored = (await db.execute(text(
             "SELECT title FROM job_openings WHERE id = :i"),
             {"i": str(opening["id"])})).scalar()
-        assert stored == svc.STAFF_CATEGORIES["production_operator"], sent
+        assert stored == svc.default_job_title("production_operator"), sent
+        assert stored == "Production Operator", sent
+
+
+@pytest.mark.asyncio
+async def test_the_standard_title_is_a_job_name_not_a_dropdown_label(db):
+    """The case that prompted the change, pinned so it cannot come back."""
+    assert svc.default_job_title("house_keeper") == "House Keeper"
+    assert svc.default_job_title("support_services").startswith(
+        "Support Services")
+    # Every category must produce something a person would put on an
+    # advert: never empty, never the parenthetical form.
+    for key in svc.STAFF_CATEGORIES:
+        title = svc.default_job_title(key)
+        assert len(title) >= 3, key
+        assert title == title.strip(), key
 
 
 @pytest.mark.asyncio
@@ -1886,7 +1908,7 @@ async def test_a_positions_category_cannot_be_edited_into_another(db):
 
 @pytest.mark.asyncio
 async def test_an_edit_cannot_blank_a_job_title(db):
-    """Blank means "use the category name", the same promise the form makes."""
+    """Blank means "use the standard title", the promise the form makes."""
     user = await _user(db)
     opening_id, _ = await _open_vacancy(db, user, category="accountant")
     await _add_category(db, user, opening_id, "store_keeper",
@@ -1895,7 +1917,7 @@ async def test_an_edit_cannot_blank_a_job_title(db):
     await _edit(db, user, opening_id, "store_keeper", title="   ")
     rows = {r["staff_category"]: r for r in
             await svc.list_opening_categories(db, opening_id=opening_id)}
-    assert rows["store_keeper"]["title"] == "Store keeper"
+    assert rows["store_keeper"]["title"] == "Store Keeper"
 
     with pytest.raises(ValueError) as refused:
         await _edit(db, user, opening_id, "store_keeper", title="QC")
@@ -3135,3 +3157,90 @@ async def test_an_offer_answered_the_old_way_cannot_then_be_signed(db):
     with pytest.raises(PermissionError):
         await offers.sign_offer(db, token=candidate, response="accepted",
                                 typed_name="Chinedu Okafor")
+
+
+# ---------------------------------------------------------------------------
+# Rebuilding the message after the positions change
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_the_message_is_rebuilt_from_the_advert_as_it_stands_now(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user,
+                                        category="sales_representative")
+    sent = (await db.execute(text(
+        "SELECT share_message FROM job_openings WHERE id = :i"),
+        {"i": str(opening_id)})).scalar()
+    assert "*VACANCY:" in sent
+
+    await _add_category(db, user, opening_id, "house_keeper", positions=2)
+
+    out = await svc.current_share_message(db, opening_id=opening_id)
+    assert "House Keeper" in out["message"]
+    assert "(2 openings)" in out["message"]
+    assert out["differs_from_sent"] is True
+    assert len(out["positions"]) == 2
+    # The stored copy is untouched: it is the record of what was sent, and
+    # rewriting it would destroy the only evidence of what people were told.
+    still = (await db.execute(text(
+        "SELECT share_message FROM job_openings WHERE id = :i"),
+        {"i": str(opening_id)})).scalar()
+    assert still == sent
+
+
+@pytest.mark.asyncio
+async def test_rebuilding_the_message_does_not_touch_the_link(db):
+    """The whole point. Reissuing to fix a wording breaks live links."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user)
+    before = (await db.execute(text(
+        "SELECT apply_token_lookup FROM job_openings WHERE id = :i"),
+        {"i": str(opening_id)})).scalar()
+
+    await _add_category(db, user, opening_id, "house_keeper")
+    out = await svc.current_share_message(db, opening_id=opening_id)
+
+    after = (await db.execute(text(
+        "SELECT apply_token_lookup FROM job_openings WHERE id = :i"),
+        {"i": str(opening_id)})).scalar()
+    assert after == before, "rebuilding a message must never mint a token"
+
+    # The real link still opens the advert.
+    assert await svc.resolve_apply_token(db, token)
+
+    # And no reissue was logged, because none happened.
+    reissues = (await db.execute(text(
+        "SELECT count(*) FROM recruitment_events"
+        " WHERE opening_id = :o AND event_type = 'opening_link_reissued'"),
+        {"o": str(opening_id)})).scalar()
+    assert reissues == 0
+
+    assert out["has_link"] is False
+    assert svc.LINK_PLACEHOLDER in out["message"]
+    assert "cannot be recovered" in out["note"]
+
+
+@pytest.mark.asyncio
+async def test_an_advert_published_with_several_positions_names_them_all(db):
+    """The message frozen at publish time must be right from the start."""
+    user = await _user(db)
+    data = {"staff_category": "sales_representative", "positions": 3,
+            "closes_on": date.today() + timedelta(days=30)}
+    opening = await svc.create_opening(db, data=data, user=user)
+    await _add_category(db, user, opening["id"], "house_keeper", positions=2)
+
+    published = await svc.publish_opening(
+        db, opening_id=opening["id"], user=user)
+    assert "House Keeper" in published["share_message"]
+    assert published["share_message"].startswith("*VACANCIES: 2 POSITIONS*")
+    assert published["link"] in published["share_message"]
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_advert_does_not_report_itself_as_changed(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user)
+    out = await svc.current_share_message(db, opening_id=opening_id)
+    # Only the link differs between the two copies, and that must not read
+    # as "somebody edited this advert".
+    assert out["differs_from_sent"] is False

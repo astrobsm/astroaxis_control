@@ -452,7 +452,8 @@ function NewOpening({ categories, qualifications, busy, onClose, onSave }) {
             ))}
           </select>
         </Fld>
-        <Fld label="Job title" hint="Left blank, the category name is used.">
+        <Fld label="Job title"
+          hint="Left blank, the standard title for that category is used.">
           <input style={input} value={f.title || ''} onChange={set('title')} />
         </Fld>
       </Row>
@@ -636,11 +637,14 @@ function OpeningDetail({ detail, categories, qualifications, act, busy,
             {o.share_message}
           </div>
           <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: space(2) }}>
-            The message is kept; the link inside it is not. Reissue from the
-            list if you need a working link again.
+            Kept as a record of what people were actually told. It is not
+            rewritten when the advert changes &mdash; if it were, nothing
+            would any longer say what was sent.
           </div>
         </>
       )}
+
+      <CurrentShareMessage openingId={o.id} sent={o.share_message} />
       <PositionsPanel opening={o} categories={categories}
         qualifications={qualifications} act={act} busy={busy}
         onChanged={onChanged} />
@@ -686,6 +690,125 @@ function OpeningDetail({ detail, categories, qualifications, act, busy,
  * an accountant measured against one bar produce two numbers of which at
  * least one is meaningless, with nothing on screen to say which.
  * ------------------------------------------------------------------ */
+
+/**
+ * The advert as it reads TODAY.
+ *
+ * The stored message is a record of what was sent, frozen at publish time
+ * and built from the leading position alone. Positions can be added and
+ * removed afterwards, so it goes stale -- and a stale advert pasted into a
+ * group recruits for a job that is no longer open and hides one that is.
+ *
+ * WHY THE LINK IS A BOX THE USER FILLS IN
+ * ---------------------------------------
+ * The application link is shown once and only its fingerprint is stored,
+ * so the server genuinely cannot put it back. The only way to get a
+ * working link out of the server is to reissue -- which mints a new token
+ * and stops the one already sitting in people's WhatsApp from working.
+ * Rebuilding a wording is not worth breaking a live link for.
+ *
+ * So the link is pasted in here and substituted IN THE BROWSER. It is
+ * never sent to the server, never stored, and never logged. That is the
+ * point: the link is a password, and this screen should not be a new place
+ * one gets written down.
+ */
+function CurrentShareMessage({ openingId, sent }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [link, setLink] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    setData(null);
+    api(`/openings/${openingId}/share-message`)
+      .then((d) => { if (live) { setData(d); setError(''); } })
+      .catch((e) => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [openingId]);
+
+  if (error) {
+    return (
+      <Banner tone="warning" title="The current message could not be built">
+        {error}
+      </Banner>
+    );
+  }
+  if (!data) return <Skeleton h={90} />;
+
+  const typed = link.trim();
+  const text = typed
+    ? data.message.split(data.placeholder).join(typed)
+    : data.message;
+  const ready = Boolean(typed);
+
+  return (
+    <div style={{ marginBottom: space(2) }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
+        <Label>The message as it reads now</Label>
+        <div style={{ flex: 1 }} />
+        {data.positions.length > 1 && (
+          <Chip tone="info">{data.positions.length} positions named</Chip>
+        )}
+        {sent && data.differs_from_sent && (
+          <Chip tone="warning">differs from what was sent</Chip>
+        )}
+      </div>
+
+      {sent && data.differs_from_sent && (
+        <Banner tone="warning" title="The advert has changed since it was sent">
+          The message already in circulation does not describe what is open
+          now. Send this one to the same places, using the same link &mdash;
+          people who received the first one can use either.
+        </Banner>
+      )}
+
+      <div style={{ ...mono, whiteSpace: 'pre-wrap', marginBottom: space(1) }}>
+        {text}
+      </div>
+
+      <Fld
+        label="Your existing application link"
+        hint={'Paste the link you already sent. It is put into the message '
+          + 'here in your browser and is never sent to the server or stored. '
+          + 'Do NOT reissue to get one -- that would stop the link people '
+          + 'are already holding from working.'}
+      >
+        <input
+          style={input}
+          value={link}
+          onChange={(e) => { setLink(e.target.value); setCopied(false); }}
+          placeholder="https://erp.bonnesantemedicals.com/apply/..."
+          autoComplete="off"
+          spellCheck={false} />
+      </Fld>
+
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <Btn
+          size="sm"
+          onClick={() => {
+            const p = navigator.clipboard
+              && navigator.clipboard.writeText(text);
+            if (p) p.then(() => setCopied(true)).catch(() => setCopied(false));
+          }}>
+          {ready ? 'Copy the message' : 'Copy (link not filled in yet)'}
+        </Btn>
+        {copied && (
+          <span style={{ fontSize: 12.5, color: color.success }}>
+            Copied.
+          </span>
+        )}
+        {!ready && (
+          <span style={{ fontSize: 12.5, color: color.textSecondary }}>
+            Without a link the message still carries {data.placeholder}, so
+            you will see it if you paste it somewhere by mistake.
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 
 function PositionsPanel({ opening, categories, qualifications, act, busy,
   onChanged }) {
@@ -950,7 +1073,8 @@ function PositionDialog({ existing, categories, qualifications, busy,
             </select>
           </Fld>
         )}
-        <Fld label="Job title" hint="Left blank, the category name is used.">
+        <Fld label="Job title"
+          hint="Left blank, the standard title for that category is used.">
           <input style={input} value={f.title || ''} onChange={set('title')} />
         </Fld>
       </Row>
