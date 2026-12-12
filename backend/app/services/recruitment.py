@@ -277,11 +277,174 @@ async def create_opening(session: AsyncSession, *, data: dict, user) -> dict:
         "uname": getattr(user, "full_name", None) or getattr(
             user, "username", None),
     })).mappings().first()
+    # The primary category is also a row in job_opening_categories, so
+    # "which positions does this advert cover" is one query rather than a
+    # column UNIONed with a table.
+    await _write_category(
+        session, opening_id=row["id"], staff_category=category,
+        title=title, positions=max(1, int(data.get("positions") or 1)),
+        screen_criteria=clean_screen_criteria(data.get("screen_criteria")),
+        is_primary=True, user=user)
+
     await log_event(session, event_type="opening_created", actor=user,
                     opening_id=row["id"],
                     detail={"ref": ref, "category": category})
     await session.commit()
     return dict(row)
+
+
+# ---------------------------------------------------------------------------
+# The positions an advert covers
+#
+# One advert may carry several staff categories. Adding one to an advert
+# that is ALREADY PUBLISHED must not disturb the apply link: every link in
+# this module is shown once when it is made, and reissuing destroys the copy
+# the candidate is holding. Nothing in this section touches
+# `apply_token_lookup`, and a test asserts that.
+# ---------------------------------------------------------------------------
+
+async def _write_category(session: AsyncSession, *, opening_id,
+                          staff_category: str, title: Optional[str],
+                          positions: int, screen_criteria: dict,
+                          is_primary: bool, user) -> dict:
+    """Insert or update one position on an advert. No commit."""
+    row = (await session.execute(text("""
+        INSERT INTO job_opening_categories
+            (opening_id, staff_category, title, positions, screen_criteria,
+             is_primary, created_by, created_by_name)
+        VALUES (:o, :cat, :title, :pos, CAST(:crit AS JSONB), :prim,
+                :uid, :uname)
+        ON CONFLICT (opening_id, staff_category) DO UPDATE
+           SET title = EXCLUDED.title,
+               positions = EXCLUDED.positions,
+               screen_criteria = EXCLUDED.screen_criteria
+        RETURNING id, staff_category, title, positions, screen_criteria,
+                  is_primary
+    """), {"o": str(opening_id), "cat": staff_category, "title": title,
+           "pos": max(1, int(positions or 1)),
+           "crit": json.dumps(screen_criteria or {}),
+           "prim": bool(is_primary), "uid": str(user.id) if user else None,
+           "uname": (getattr(user, "full_name", None) if user else None)}
+    )).mappings().first()
+    return dict(row)
+
+
+async def list_opening_categories(session: AsyncSession, *,
+                                  opening_id) -> list[dict]:
+    """Every position on one advert, the primary one first."""
+    rows = (await session.execute(text("""
+        SELECT id, staff_category, title, positions, screen_criteria,
+               is_primary, created_at
+          FROM job_opening_categories
+         WHERE opening_id = :o
+         ORDER BY is_primary DESC, staff_category
+    """), {"o": str(opening_id)})).mappings().all()
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["category_label"] = STAFF_CATEGORIES.get(
+            item["staff_category"], item["staff_category"])
+        if isinstance(item.get("screen_criteria"), str):
+            item["screen_criteria"] = json.loads(
+                item["screen_criteria"] or "{}")
+        out.append(item)
+    return out
+
+
+async def add_opening_category(session: AsyncSession, *, opening_id,
+                               data: dict, user,
+                               where: Optional[dict] = None) -> dict:
+    """Add a position to an advert, published or not.
+
+    Deliberately permitted on a published advert. That is the whole point:
+    the owner decides to also recruit a store keeper, adds the position, and
+    the link already circulating starts accepting store keepers. Nothing
+    here touches the apply token.
+    """
+    opening = (await session.execute(text(
+        "SELECT id, ref, status, staff_category FROM job_openings"
+        " WHERE id = :i"), {"i": str(opening_id)})).mappings().first()
+    if not opening:
+        raise LookupError("No such opening.")
+    if opening["status"] in ("closed", "filled", "cancelled"):
+        raise ValueError(
+            f"{opening['ref']} is {opening['status']}. Reopen it before "
+            "adding a position, or the link will refuse the applicants it "
+            "attracts.")
+
+    category = (data.get("staff_category") or "").strip()
+    if category not in STAFF_CATEGORIES:
+        raise ValueError(
+            "Choose the category of staff needed from the list. "
+            f"Got {category!r}.")
+
+    existing = (await session.execute(text(
+        "SELECT 1 FROM job_opening_categories"
+        " WHERE opening_id = :o AND staff_category = :cat"),
+        {"o": str(opening_id), "cat": category})).first()
+    if existing:
+        raise ValueError(
+            f"{STAFF_CATEGORIES[category]} is already on this advert.")
+
+    title = (data.get("title") or "").strip() or STAFF_CATEGORIES[category]
+    if len(title) < 3:
+        raise ValueError("A job title needs at least three characters.")
+
+    written = await _write_category(
+        session, opening_id=opening_id, staff_category=category, title=title,
+        positions=data.get("positions") or 1,
+        screen_criteria=clean_screen_criteria(data.get("screen_criteria")),
+        is_primary=False, user=user)
+
+    await log_event(session, event_type="opening_category_added", actor=user,
+                    opening_id=opening_id, where=where,
+                    detail={"ref": opening["ref"], "category": category,
+                            "title": title,
+                            "while_status": opening["status"]})
+    await session.commit()
+    written["category_label"] = STAFF_CATEGORIES[category]
+    return written
+
+
+async def remove_opening_category(session: AsyncSession, *, opening_id,
+                                  staff_category: str, user,
+                                  where: Optional[dict] = None) -> dict:
+    """Take a position off an advert.
+
+    Refused in two cases, both because the alternative loses information:
+    the primary category is what the share message named and what the
+    opening row still carries, and a position somebody has already applied
+    for cannot be removed without orphaning their application.
+    """
+    row = (await session.execute(text(
+        "SELECT id, is_primary FROM job_opening_categories"
+        " WHERE opening_id = :o AND staff_category = :cat"),
+        {"o": str(opening_id), "cat": staff_category})).mappings().first()
+    if not row:
+        raise LookupError("That position is not on this advert.")
+    if row["is_primary"]:
+        raise ValueError(
+            "That is the position this advert was created for, and the "
+            "share message already names it. Close the advert instead.")
+
+    applied = (await session.execute(text(
+        "SELECT count(*) FROM job_applications"
+        " WHERE opening_id = :o AND staff_category = :cat"),
+        {"o": str(opening_id), "cat": staff_category})).scalar() or 0
+    if applied:
+        raise ValueError(
+            f"{applied} application(s) were made for that position. "
+            "Removing it would leave them attached to nothing. Close the "
+            "advert, or leave the position and reject them with a reason.")
+
+    await session.execute(text(
+        "DELETE FROM job_opening_categories WHERE id = :i"),
+        {"i": str(row["id"])})
+    await log_event(session, event_type="opening_category_removed",
+                    actor=user, opening_id=opening_id, where=where,
+                    detail={"category": staff_category})
+    await session.commit()
+    return {"ok": True, "removed": staff_category}
 
 
 def _public_base() -> str:
@@ -481,6 +644,8 @@ async def opening_detail(session: AsyncSession, *, opening_id) -> dict:
     opening = await _opening_row(session, opening_id)
     opening["category_label"] = STAFF_CATEGORIES.get(
         opening["staff_category"], opening["staff_category"])
+    opening["categories"] = await list_opening_categories(
+        session, opening_id=opening_id)
     opening["applications"] = await list_applications(
         session, opening_id=opening_id)
     opening["banks"] = (await session.execute(text("""
@@ -526,6 +691,17 @@ async def resolve_apply_token(session: AsyncSession, token: str) -> dict:
     await session.commit()
     opening["category_label"] = STAFF_CATEGORIES.get(
         opening["staff_category"], opening["staff_category"])
+    # Every position this advert covers. A candidate opening a link that now
+    # carries three positions must be able to say which one they want, and
+    # the thresholds in `screen_criteria` are nobody's business but ours.
+    opening["positions_offered"] = [
+        {"staff_category": c["staff_category"],
+         "label": c["category_label"],
+         "title": c["title"],
+         "positions": c["positions"]}
+        for c in await list_opening_categories(session,
+                                               opening_id=opening["id"])
+    ]
     return opening
 
 
@@ -570,6 +746,31 @@ async def submit_application(session: AsyncSession, *, token: str,
             "We already have an application from you for this role "
             f"({dup['ref']}). There is no need to apply twice.")
 
+    # Which of the advert's positions they are applying for. An advert
+    # offering one position does not ask, and the single position is used;
+    # an advert offering several must be told, because the answer selects
+    # the screening thresholds AND the written paper, and guessing it would
+    # mean assessing somebody against a job they did not apply for.
+    offered = {c["staff_category"]: c
+               for c in await list_opening_categories(
+                   session, opening_id=opening["id"])}
+    chosen = (data.get("staff_category") or "").strip()
+    if not offered:
+        # Pre-dating the categories table, or a backfill that missed.
+        chosen = opening["staff_category"]
+    elif len(offered) == 1 and not chosen:
+        chosen = next(iter(offered))
+    elif not chosen:
+        raise ValueError(
+            "Please choose the position you are applying for: "
+            + ", ".join(c["title"] or c["category_label"]
+                        for c in offered.values()) + ".")
+    elif chosen not in offered:
+        raise ValueError(
+            "That position is not on this advert. Please choose one of: "
+            + ", ".join(c["title"] or c["category_label"]
+                        for c in offered.values()) + ".")
+
     cand_token = new_token()
     ref = await _next_ref(session, table="job_applications", prefix="BSM-APP")
     w = where or {}
@@ -579,17 +780,17 @@ async def submit_application(session: AsyncSession, *, token: str,
              address, state_of_origin, highest_qualification,
              course_of_study, institution, graduation_year, years_experience,
              current_employer, current_position, expected_salary, nysc_status,
-             has_licence, cover_note, source, referred_by,
+             has_licence, cover_note, source, referred_by, staff_category,
              candidate_token_lookup, submitted_ip, submitted_lat,
              submitted_lng, submitted_gps_status, submitted_accuracy_m)
         VALUES (:ref, :o, :name, :em, :ph, :gender, :dob, :addr, :state,
                 :qual, :course, :inst, :gradyear, :years, :employer, :role,
-                :salary, :nysc, :licence, :note, :source, :refby,
+                :salary, :nysc, :licence, :note, :source, :refby, :cat,
                 :fp, :ip, :lat, :lng, :gs, :acc)
         RETURNING id, ref
     """), {
         "ref": ref, "o": str(opening["id"]), "name": name, "em": email,
-        "ph": phone,
+        "ph": phone, "cat": chosen,
         "gender": data.get("gender"),
         "dob": data.get("date_of_birth") or None,
         "addr": data.get("address"),
@@ -618,8 +819,8 @@ async def submit_application(session: AsyncSession, *, token: str,
     await log_event(session, event_type="application_received",
                     opening_id=opening["id"], application_id=row["id"],
                     actor_label=name, where=where,
-                    detail={"ref": row["ref"], "source":
-                            data.get("source") or "link"})
+                    detail={"ref": row["ref"], "category": chosen,
+                            "source": data.get("source") or "link"})
     await session.commit()
     return {
         "ok": True,
@@ -643,7 +844,9 @@ async def list_applications(session: AsyncSession, *, opening_id=None,
                a.screen_flags, a.screen_notes, a.rejected_reason,
                a.source, a.cv_name, a.submitted_at,
                o.ref AS opening_ref, o.title AS opening_title,
-               o.staff_category,
+               -- The desk sorts and screens by the position applied for.
+               COALESCE(a.staff_category, o.staff_category)
+                   AS staff_category,
                h.composite, h.decision, h.rank_in_opening,
                (SELECT max(percent) FROM test_attempts t
                  WHERE t.application_id = a.id
@@ -826,18 +1029,35 @@ def analyse(*, application: dict, criteria: dict) -> dict:
 async def screen_application(session: AsyncSession, *, application_id, user,
                              where: Optional[dict] = None) -> dict:
     """Run the analysis and record it. Does not decide anything."""
+    # The thresholds of the POSITION applied for, not of the advert. One
+    # advert may offer a driver and an accountant; a single set of
+    # thresholds across both would score every applicant against the wrong
+    # bar, which is worse than not screening -- it produces a confident
+    # number that means nothing.
     row = (await session.execute(text("""
-        SELECT a.*, o.screen_criteria
+        SELECT a.*, o.screen_criteria AS opening_criteria,
+               c.screen_criteria AS category_criteria
         FROM job_applications a
         JOIN job_openings o ON o.id = a.opening_id
+        LEFT JOIN job_opening_categories c
+               ON c.opening_id = a.opening_id
+              AND c.staff_category = a.staff_category
         WHERE a.id = :i
     """), {"i": str(application_id)})).mappings().first()
     if not row:
         raise LookupError("That application does not exist.")
     app = dict(row)
-    criteria = app.get("screen_criteria") or {}
-    if isinstance(criteria, str):
-        criteria = json.loads(criteria or "{}")
+
+    def _as_dict(value):
+        if isinstance(value, str):
+            return json.loads(value or "{}")
+        return value or {}
+
+    # An empty set on the category is not an answer -- fall back to the
+    # advert's own, which is what a single-category advert has always used.
+    criteria = _as_dict(app.get("category_criteria")) \
+        or _as_dict(app.get("opening_criteria"))
+    app["screen_criteria"] = criteria
 
     result = analyse(application=app, criteria=criteria)
     await session.execute(text("""

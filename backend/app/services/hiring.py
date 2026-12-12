@@ -108,12 +108,19 @@ async def generate_bank(session: AsyncSession, *, opening_id, stage: str,
                         serve_count: Optional[int] = None,
                         duration_minutes: Optional[int] = None,
                         pass_mark: Optional[float] = None,
+                        staff_category: Optional[str] = None,
                         where: Optional[dict] = None) -> dict:
     """Build a draft bank for an opening from the written library.
 
     "Generate" means select and shuffle, not invent -- see
     hiring_questions.py. The bank arrives as a DRAFT so that the panel reads
     it before a candidate does.
+
+    `staff_category` names the position the bank is for. An advert may now
+    offer several, and each needs its own paper: serving a marketing
+    applicant the driver's written test would produce a mark that looks
+    valid and measures nothing. Omitted, it is the advert's primary
+    category, which is what every bank made before today was.
     """
     if stage not in ("written_mcq", "oral"):
         raise ValueError(
@@ -126,7 +133,16 @@ async def generate_bank(session: AsyncSession, *, opening_id, stage: str,
     if not opening:
         raise LookupError("No such opening.")
 
-    category = opening["staff_category"]
+    category = (staff_category or "").strip() or opening["staff_category"]
+    if staff_category:
+        on_advert = (await session.execute(text(
+            "SELECT 1 FROM job_opening_categories"
+            " WHERE opening_id = :o AND staff_category = :c"),
+            {"o": str(opening_id), "c": category})).first()
+        if not on_advert and category != opening["staff_category"]:
+            raise ValueError(
+                f"{category!r} is not a position on {opening['ref']}. Add it "
+                "to the advert first.")
     pool = (qlib.mcq_for(category) if stage == "written_mcq"
             else qlib.oral_for(category))
     if not pool:
@@ -148,15 +164,17 @@ async def generate_bank(session: AsyncSession, *, opening_id, stage: str,
 
     bank = (await session.execute(text("""
         INSERT INTO question_banks
-            (opening_id, stage, title, instructions, duration_minutes,
-             pass_mark, origin, status, serve_count, shuffle, created_by)
-        VALUES (:o, :s, :t, :ins, :dur, :pm, 'generated', 'draft',
+            (opening_id, stage, staff_category, title, instructions,
+             duration_minutes, pass_mark, origin, status, serve_count,
+             shuffle, created_by)
+        VALUES (:o, :s, :cat, :t, :ins, :dur, :pm, 'generated', 'draft',
                 :serve, :shuf, :u)
         RETURNING id, title, stage, status, serve_count, duration_minutes,
                   pass_mark
     """), {
         "o": str(opening["id"]),
         "s": stage,
+        "cat": category,
         "t": (title or default_title)[:300],
         "ins": (
             "Answer every question. There is only one correct option for "
@@ -211,7 +229,8 @@ async def generate_bank(session: AsyncSession, *, opening_id, stage: str,
 async def list_banks(session: AsyncSession, *, opening_id=None,
                      stage: Optional[str] = None) -> list[dict]:
     rows = (await session.execute(text("""
-        SELECT b.id, b.opening_id, b.stage, b.title, b.status, b.origin,
+        SELECT b.id, b.opening_id, b.stage, b.staff_category, b.title,
+               b.status, b.origin,
                b.duration_minutes, b.pass_mark, b.serve_count, b.shuffle,
                b.created_at, b.published_at,
                o.ref AS opening_ref, o.title AS opening_title,
@@ -531,7 +550,14 @@ async def _application_row(session: AsyncSession, application_id) -> dict:
         SELECT a.id, a.ref, a.full_name, a.email, a.phone, a.status,
                a.opening_id, a.screen_score,
                o.ref AS opening_ref, o.title AS opening_title,
-               o.staff_category, o.location, o.department,
+               -- The position APPLIED FOR, not the advert's primary one.
+               -- An advert may offer several; the training memorandum
+               -- picks its induction items from this, so a driver hired
+               -- through a marketing advert would otherwise be given the
+               -- marketing officer's training plan.
+               COALESCE(a.staff_category, o.staff_category)
+                   AS staff_category,
+               o.location, o.department,
                o.screen_weight, o.written_weight, o.oral_weight,
                o.pass_mark
         FROM job_applications a
@@ -765,7 +791,11 @@ async def resolve_candidate_token(session: AsyncSession, token: str) -> dict:
     row = (await session.execute(text("""
         SELECT a.id, a.ref, a.full_name, a.status, a.opening_id,
                o.ref AS opening_ref, o.title AS opening_title,
-               o.staff_category, o.location, o.status AS opening_status
+               -- What this candidate applied FOR, which is what their own
+               -- page should name back to them.
+               COALESCE(a.staff_category, o.staff_category)
+                   AS staff_category,
+               o.location, o.status AS opening_status
         FROM job_applications a
         JOIN job_openings o ON o.id = a.opening_id
         WHERE a.candidate_token_lookup = :fp
@@ -811,8 +841,15 @@ async def candidate_home(session: AsyncSession, token: str) -> dict:
         FROM question_banks b
         WHERE b.opening_id = :o AND b.stage = 'written_mcq'
           AND b.status = 'published'
+          -- Only the paper for the position this candidate applied for. A
+          -- bank with no category predates multi-position adverts and
+          -- belongs to the whole opening, so it still counts.
+          AND (b.staff_category IS NULL
+               OR CAST(:cat AS text) IS NULL
+               OR b.staff_category = CAST(:cat AS text))
         ORDER BY b.published_at DESC
-    """), {"a": app_id, "o": str(app["opening_id"])})).mappings().all()
+    """), {"a": app_id, "o": str(app["opening_id"]),
+           "cat": app.get("staff_category")})).mappings().all()
 
     tests = []
     for b in banks:
@@ -1242,8 +1279,15 @@ async def interviewer_paper(session: AsyncSession, *, application_id,
         bank = (await session.execute(text("""
             SELECT id FROM question_banks
             WHERE opening_id = :o AND stage = 'oral' AND status = 'published'
-            ORDER BY published_at DESC LIMIT 1
-        """), {"o": str(application["opening_id"])})).mappings().first()
+              AND (staff_category IS NULL
+                   OR CAST(:cat AS text) IS NULL
+                   OR staff_category = CAST(:cat AS text))
+            -- The paper written for this candidate's position first; a
+            -- bank belonging to the whole advert only if there is none.
+            ORDER BY (staff_category IS NOT NULL) DESC, published_at DESC
+            LIMIT 1
+        """), {"o": str(application["opening_id"]),
+               "cat": application.get("staff_category")})).mappings().first()
         if not bank:
             raise LookupError(
                 "No published oral bank for this vacancy. Generate one and "
@@ -1302,7 +1346,12 @@ async def open_assessment(session: AsyncSession, *, application_id, user,
             SELECT b.id FROM question_banks b
             JOIN job_applications a ON a.opening_id = b.opening_id
             WHERE a.id = :a AND b.stage = 'oral' AND b.status = 'published'
-            ORDER BY b.published_at DESC LIMIT 1
+              AND (b.staff_category IS NULL
+                   OR a.staff_category IS NULL
+                   OR b.staff_category = a.staff_category)
+            ORDER BY (b.staff_category IS NOT NULL) DESC,
+                     b.published_at DESC
+            LIMIT 1
         """), {"a": str(application_id)})).mappings().first()
         bank_id = bank["id"] if bank else None
 

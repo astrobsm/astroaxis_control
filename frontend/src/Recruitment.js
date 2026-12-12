@@ -92,6 +92,12 @@ const patch = (path, payload) => api(path, {
   body: JSON.stringify(payload || {}),
 });
 
+// Nothing in this module deleted anything until a position could be taken
+// off an advert. The server refuses the two deletions that would lose
+// information -- the advert's own position, and one somebody has applied
+// for -- so this helper does not need to know about either.
+const del = (path) => api(path, { method: 'DELETE' });
+
 export default function Recruitment({ notify }) {
   const [tab, setTab] = useState('vacancies');
   const [categories, setCategories] = useState([]);
@@ -345,7 +351,24 @@ function Vacancies({ act, busy, categories, qualifications, openings,
             ['cancelled', 'Cancelled']]} />
       )}
 
-      {detail && <OpeningDetail detail={detail} onClose={() => setDetail(null)} />}
+      {detail && (
+        <OpeningDetail
+          detail={detail}
+          categories={categories}
+          qualifications={qualifications}
+          act={act}
+          busy={busy}
+          onChanged={async () => {
+            // Re-read the advert rather than patching the copy on screen:
+            // adding a position changes the applicant counts and the
+            // history too, and a half-updated dialog is worse than a
+            // slower one.
+            const id = (detail.opening || detail).id;
+            try { setDetail(await api(`/openings/${id}`)); } catch (e) { /* the error banner has it */ }
+            refresh();
+          }}
+          onClose={() => setDetail(null)} />
+      )}
     </>
   );
 }
@@ -574,13 +597,22 @@ function NewOpening({ categories, qualifications, busy, onClose, onSave }) {
   );
 }
 
-function OpeningDetail({ detail, onClose }) {
+function OpeningDetail({ detail, categories, qualifications, act, busy,
+  onChanged, onClose }) {
   const o = detail.opening || detail;
+  const positions = Array.isArray(o.categories) ? o.categories : [];
   return (
     <Modal title={`${o.ref} — ${o.title}`} onClose={onClose} wide>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: space(2) }}>
         <Chip tone={STATUS_TONE[o.status]}>{o.status}</Chip>
-        {o.category_label && <Chip>{o.category_label}</Chip>}
+        {/* Every position, not only the one the advert leads with: an
+            advert covering three jobs that showed one category would read
+            as the wrong advert. */}
+        {positions.length > 0
+          ? positions.map((c) => (
+            <Chip key={c.staff_category}>{c.category_label}</Chip>
+          ))
+          : (o.category_label && <Chip>{o.category_label}</Chip>)}
         {o.location && <Chip>{o.location}</Chip>}
         {o.closes_on && <Chip tone="warning">closes {o.closes_on}</Chip>}
         {o.apply_opened_count !== undefined && (
@@ -599,6 +631,10 @@ function OpeningDetail({ detail, onClose }) {
           </div>
         </>
       )}
+      <PositionsPanel opening={o} categories={categories}
+        qualifications={qualifications} act={act} busy={busy}
+        onChanged={onChanged} />
+
       {['summary', 'responsibilities', 'requirements', 'remuneration'].map((k) => (
         o[k] ? (
           <div key={k} style={{ marginBottom: space(2) }}>
@@ -621,6 +657,276 @@ function OpeningDetail({ detail, onClose }) {
             }} />
         </>
       )}
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * The positions one advert covers
+ *
+ * An advert may carry several staff categories, and positions may be added
+ * to one that is ALREADY PUBLISHED. That is the point: the link in people's
+ * phones starts accepting the new position immediately, and nothing is
+ * reissued. Every link in this module is shown once, and reissuing one
+ * destroys the copy the holder has -- so a design that needed a new link to
+ * widen an advert would cost the company every applicant who had not yet
+ * opened the old one.
+ *
+ * Each position carries its own screening thresholds, because a driver and
+ * an accountant measured against one bar produce two numbers of which at
+ * least one is meaningless, with nothing on screen to say which.
+ * ------------------------------------------------------------------ */
+
+function PositionsPanel({ opening, categories, qualifications, act, busy,
+  onChanged }) {
+  const rows = Array.isArray(opening.categories) ? opening.categories : [];
+  const [adding, setAdding] = useState(false);
+  const taken = rows.map((r) => r.staff_category);
+  const available = (Array.isArray(categories) ? categories : [])
+    .filter((c) => taken.indexOf(c.key) === -1);
+  const live = opening.status === 'open';
+  const closed = ['closed', 'filled', 'cancelled'].indexOf(opening.status) >= 0;
+
+  return (
+    <div style={{ marginBottom: space(2) }}>
+      <Label>Positions on this advert</Label>
+      <DataTable
+        cols={[
+          { key: 'pos', label: 'Position' },
+          { key: 'cat', label: 'Category' },
+          { key: 'n', label: 'Openings', align: 'right' },
+          { key: 'bar', label: 'Screened against' },
+          { key: 'do', label: '', align: 'right' },
+        ]}
+        rows={rows}
+        empty="No positions recorded. This advert predates multi-position adverts; its own category still applies."
+        render={(r, c) => {
+          if (c.key === 'pos') {
+            return (
+              <span>
+                <strong>{r.title || r.category_label}</strong>
+                {r.is_primary && (
+                  <>
+                    {' '}<Chip tone="info">leads the advert</Chip>
+                  </>
+                )}
+              </span>
+            );
+          }
+          if (c.key === 'cat') return r.category_label || r.staff_category;
+          if (c.key === 'n') return r.positions;
+          if (c.key === 'bar') return <CriteriaSummary crit={r.screen_criteria} />;
+          if (r.is_primary) {
+            return (
+              <span style={{ fontSize: 12, color: color.textSecondary }}>
+                close the advert instead
+              </span>
+            );
+          }
+          return (
+            <Btn size="sm" variant="danger" disabled={busy} onClick={async () => {
+              const ok = await act(
+                () => del(`/openings/${opening.id}/categories/${encodeURIComponent(r.staff_category)}`),
+                'Position removed. The link still works for the rest.');
+              if (ok) onChanged();
+            }}>
+              Remove
+            </Btn>
+          );
+        }} />
+
+      {closed ? (
+        <div style={{ fontSize: 12.5, color: color.textSecondary, marginTop: space(1) }}>
+          This advert is {opening.status}, so its link no longer works.
+          Adding a position would attract applicants the link would then
+          refuse.
+        </div>
+      ) : (
+        <div style={{ marginTop: space(1) }}>
+          <Btn size="sm" variant="secondary" disabled={busy || available.length === 0}
+            onClick={() => setAdding(true)}>
+            Add another position
+          </Btn>
+          {available.length === 0 && (
+            <span style={{ fontSize: 12.5, color: color.textSecondary, marginLeft: space(1) }}>
+              Every staff category is already on this advert.
+            </span>
+          )}
+          {live && available.length > 0 && (
+            <div style={{ fontSize: 12.5, color: color.textSecondary, marginTop: space(1) }}>
+              The application link already in circulation keeps working and
+              starts offering the new position at once. It is not reissued,
+              so nobody holding it loses it.
+            </div>
+          )}
+        </div>
+      )}
+
+      {adding && (
+        <AddPosition
+          categories={available}
+          qualifications={qualifications}
+          busy={busy}
+          onClose={() => setAdding(false)}
+          onSave={async (data) => {
+            const out = await act(
+              () => post(`/openings/${opening.id}/categories`, data),
+              'Position added. The existing link now offers it too.');
+            if (out) { setAdding(false); onChanged(); }
+          }} />
+      )}
+    </div>
+  );
+}
+
+function CriteriaSummary({ crit }) {
+  const c = crit || {};
+  const bits = [];
+  if (c.min_qualification) {
+    bits.push(QUAL_LABEL[c.min_qualification] || c.min_qualification);
+  }
+  if (c.min_years || c.min_years === 0) bits.push(`${c.min_years}+ years`);
+  if (c.licence_required) bits.push('licence');
+  if (c.keywords) bits.push('key terms');
+  if (bits.length === 0) {
+    return (
+      <span style={{ fontSize: 12.5, color: color.textSecondary }}>
+        the advert&rsquo;s own thresholds
+      </span>
+    );
+  }
+  return <span style={{ fontSize: 12.5 }}>{bits.join(' - ')}</span>;
+}
+
+function AddPosition({ categories, qualifications, busy, onClose, onSave }) {
+  const [f, setF] = useState({
+    staff_category: '', title: '', positions: 1, screen_criteria: {},
+  });
+  const applied = useRef(null);
+  const [profileNote, setProfileNote] = useState('');
+  const [profileBusy, setProfileBusy] = useState(false);
+  const crit = f.screen_criteria || {};
+
+  const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
+  const setCrit = (k) => (e) => {
+    const raw = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    setF((s) => ({ ...s, screen_criteria: { ...(s.screen_criteria || {}), [k]: raw } }));
+  };
+
+  // Same rule as the new-advert form: a field is replaced only if it is
+  // blank or still exactly what the last profile put there, so correcting
+  // the category never throws away something somebody typed.
+  const chooseCategory = async (key) => {
+    setF((s) => ({ ...s, staff_category: key }));
+    setProfileNote('');
+    if (!key) return;
+    setProfileBusy(true);
+    try {
+      const draft = await api(`/job-profile/${encodeURIComponent(key)}`);
+      const was = applied.current;
+      setF((s) => ({ ...mergeProfile(s, draft, was), staff_category: key }));
+      applied.current = draft;
+      setProfileNote(draft.title || key);
+    } catch (e) {
+      setProfileNote('');
+      applied.current = null;
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Add a position to this advert" onClose={onClose} wide>
+      <Banner tone="info" title="The link does not change">
+        The application link already sent out keeps working and starts
+        offering this position straight away. Nothing is reissued, so nobody
+        holding the link loses it.
+      </Banner>
+
+      <Row>
+        <Fld label="Category of staff needed" required>
+          <select style={input} value={f.staff_category}
+            onChange={(e) => chooseCategory(e.target.value)}>
+            <option value="">Select...</option>
+            {categories.map((c) => (
+              <option key={c.key} value={c.key}>{c.label}</option>
+            ))}
+          </select>
+        </Fld>
+        <Fld label="Job title" hint="Left blank, the category name is used.">
+          <input style={input} value={f.title || ''} onChange={set('title')} />
+        </Fld>
+      </Row>
+
+      {profileBusy && (
+        <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: space(1) }}>
+          Fetching the standard profile for this category...
+        </div>
+      )}
+      {!profileBusy && profileNote && (
+        <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: space(1) }}>
+          Thresholds filled from the standard profile for{' '}
+          <strong>{profileNote}</strong>. Change anything that does not match
+          the post you are filling.
+        </div>
+      )}
+
+      <Row>
+        <Fld label="Number of openings">
+          <input style={input} type="number" min="1" max="99" value={f.positions}
+            onChange={set('positions')} />
+        </Fld>
+        <Fld label="Minimum qualification"
+          hint="Left blank, qualification is not compared.">
+          <select style={input} value={crit.min_qualification || ''}
+            onChange={setCrit('min_qualification')}>
+            <option value="">Not compared</option>
+            {(Array.isArray(qualifications) ? qualifications : []).map((q) => (
+              <option key={q} value={q}>{QUAL_LABEL[q] || q}</option>
+            ))}
+          </select>
+        </Fld>
+      </Row>
+      <Row>
+        <Fld label="Minimum years of experience"
+          hint="Left blank, experience is not compared.">
+          <input style={input} type="number" min="0" max="70" step="0.5"
+            value={crit.min_years === undefined ? '' : crit.min_years}
+            onChange={setCrit('min_years')} />
+        </Fld>
+        <Fld label="Key terms to look for"
+          hint="Comma separated. Matched against the application text.">
+          <input style={input} value={crit.keywords || ''}
+            onChange={setCrit('keywords')} />
+        </Fld>
+      </Row>
+      <Fld label="Driver's licence">
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5 }}>
+          <input type="checkbox" checked={!!crit.licence_required}
+            onChange={setCrit('licence_required')} />
+          A current licence is required for this position
+        </label>
+      </Fld>
+
+      <div style={{ fontSize: 12.5, color: color.textSecondary, margin: `${space(1)}px 0` }}>
+        Applicants who choose this position are screened against these
+        thresholds and sat on the paper written for this category. Leave a
+        box blank and that check is simply not made &mdash; a blank is not a
+        zero.
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+        <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
+        <Btn disabled={busy || !f.staff_category}
+          onClick={() => onSave({
+            staff_category: f.staff_category,
+            title: (f.title || '').trim() || undefined,
+            positions: Math.max(1, Number(f.positions) || 1),
+            screen_criteria: f.screen_criteria || {},
+          })}>
+          Add this position
+        </Btn>
+      </div>
     </Modal>
   );
 }

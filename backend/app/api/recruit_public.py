@@ -150,6 +150,11 @@ class ApplicationIn(BaseModel):
     has_licence: bool = False
     cover_note: Optional[str] = Field(None, max_length=4000)
     referred_by: Optional[str] = Field(None, max_length=200)
+    # Which of the advert's positions. Optional here and required by the
+    # service only when the advert actually offers more than one, so a link
+    # to a single-position advert keeps working unchanged -- including one
+    # a candidate half-filled before a second position was added.
+    staff_category: Optional[str] = Field(None, max_length=50)
 
 
 class AnswerIn(BaseModel):

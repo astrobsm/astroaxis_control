@@ -108,6 +108,13 @@ class OpeningIn(BaseModel):
     pass_mark: Optional[float] = None
 
 
+class OpeningCategoryIn(BaseModel):
+    staff_category: str
+    title: Optional[str] = Field(None, max_length=200)
+    positions: int = Field(1, ge=1, le=99)
+    screen_criteria: Optional[dict] = None
+
+
 class OpeningPatch(BaseModel):
     title: Optional[str] = None
     department: Optional[str] = None
@@ -144,6 +151,9 @@ class GenerateBankIn(BaseModel):
     serve_count: Optional[int] = Field(None, ge=1, le=200)
     duration_minutes: Optional[int] = Field(None, ge=5, le=240)
     pass_mark: Optional[float] = Field(None, ge=0, le=100)
+    # The position this paper is for. An advert offering several needs one
+    # bank per position; omitted, it is the advert's primary category.
+    staff_category: Optional[str] = Field(None, max_length=50)
 
 
 class BankPatch(BaseModel):
@@ -309,6 +319,54 @@ async def create_opening(body: OpeningIn, request: Request,
     try:
         return await svc.create_opening(session, data=body.model_dump(),
                                         user=user)
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.get("/openings/{opening_id}/categories")
+async def list_opening_categories(opening_id: UUID,
+                                  session: AsyncSession = Depends(get_session),
+                                  user: User = Depends(may_recruit)):
+    """Every position this advert covers, the primary one first."""
+    return await svc.list_opening_categories(session, opening_id=opening_id)
+
+
+@router.post("/openings/{opening_id}/categories")
+async def add_opening_category(opening_id: UUID, body: OpeningCategoryIn,
+                               request: Request,
+                               session: AsyncSession = Depends(get_session),
+                               user: User = Depends(may_recruit)):
+    """Add a position to an advert, published or not.
+
+    Allowed on a published advert on purpose, and this is the point of the
+    whole feature: the link already in people's phones starts accepting the
+    new position immediately. The apply token is not touched, because every
+    link in this module is shown once and reissuing destroys the copy the
+    candidate is holding.
+    """
+    try:
+        return await svc.add_opening_category(
+            session, opening_id=opening_id, data=body.model_dump(),
+            user=user, where=_where(request))
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.delete("/openings/{opening_id}/categories/{staff_category}")
+async def remove_opening_category(opening_id: UUID, staff_category: str,
+                                  request: Request,
+                                  session: AsyncSession = Depends(get_session),
+                                  user: User = Depends(may_recruit)):
+    """Take a position off an advert.
+
+    Refused for the primary position, and for one somebody has already
+    applied for -- removing that would leave their application attached to
+    a position the advert no longer offers.
+    """
+    try:
+        return await svc.remove_opening_category(
+            session, opening_id=opening_id, staff_category=staff_category,
+            user=user, where=_where(request))
     except Exception as exc:
         raise _bad(exc)
 
@@ -493,7 +551,8 @@ async def generate_bank(opening_id: UUID, body: GenerateBankIn,
             session, opening_id=opening_id, stage=body.stage, user=user,
             title=body.title, serve_count=body.serve_count,
             duration_minutes=body.duration_minutes,
-            pass_mark=body.pass_mark, where=_where(request))
+            pass_mark=body.pass_mark, staff_category=body.staff_category,
+            where=_where(request))
     except Exception as exc:
         raise _bad(exc)
 

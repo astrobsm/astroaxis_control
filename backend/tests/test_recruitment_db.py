@@ -54,6 +54,9 @@ pytestmark = pytest.mark.skipif(
     not TEST_DB, reason="TEST_DATABASE_URL not set")
 
 MIGRATION = "a7023456789z_recruitment.py"
+# One advert, several positions. Applied after the recruitment
+# migration because it adds columns to the tables that one creates.
+CATEGORIES_MIGRATION = "c5023456789f_opening_categories.py"
 
 # The recruitment tables reference users(id) and staff(id). Only the columns
 # this module actually reads are created here: a test fixture that mirrors
@@ -75,6 +78,7 @@ CREATE TABLE IF NOT EXISTS staff (
 # Every table the migration creates, children before parents.
 TABLES = (
     "policy_acknowledgements", "onboarding_packs",
+    "job_opening_categories",
     "test_answers", "test_attempts",
     "oral_scores", "interview_assessments",
     "interview_questions", "question_banks",
@@ -108,6 +112,10 @@ async def db():
         # that fails the next time somebody deploys.
         await conn.run_sync(lambda c: apply_migration(c, MIGRATION))
         await conn.run_sync(lambda c: apply_migration(c, MIGRATION))
+        await conn.run_sync(
+            lambda c: apply_migration(c, CATEGORIES_MIGRATION))
+        await conn.run_sync(
+            lambda c: apply_migration(c, CATEGORIES_MIGRATION))
 
     maker = sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
     async with maker() as session:
@@ -1169,3 +1177,473 @@ async def test_thresholds_from_a_standard_profile_survive_the_round_trip(db):
     # No pay ceiling came from the profile, so salary is "not compared"
     # rather than scored against a figure nobody approved.
     assert "salary_ceiling" not in crit
+
+
+# ---------------------------------------------------------------------------
+# One advert, several positions, the SAME link
+#
+# The property that matters most in this section is the first one. Every
+# link in this module is shown exactly once when it is made, and reissuing
+# one destroys the copy the candidate is holding in WhatsApp. So a design
+# where adding a position needed a new link would silently cost the company
+# every applicant who had not yet opened the old one.
+# ---------------------------------------------------------------------------
+
+async def _add_category(session, user, opening_id, category, **extra):
+    data = {"staff_category": category}
+    data.update(extra)
+    return await svc.add_opening_category(
+        session, opening_id=opening_id, data=data, user=user)
+
+
+@pytest.mark.asyncio
+async def test_a_new_advert_has_exactly_one_position_and_it_is_primary(db):
+    user = await _user(db)
+    opening = await svc.create_opening(db, data={
+        "staff_category": "store_keeper", "positions": 3}, user=user)
+
+    rows = await svc.list_opening_categories(
+        db, opening_id=opening["id"])
+    assert len(rows) == 1
+    assert rows[0]["staff_category"] == "store_keeper"
+    assert rows[0]["is_primary"] is True
+    assert rows[0]["positions"] == 3
+    assert rows[0]["category_label"] == "Store keeper"
+
+
+@pytest.mark.asyncio
+async def test_adding_a_position_does_not_change_the_published_link(db):
+    """The whole feature rests on this.
+
+    The fingerprint in `apply_token_lookup` IS the credential. If adding a
+    position rewrote it, the link already in people's phones would start
+    returning "not found", and nobody would find out until applications
+    stopped arriving.
+    """
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="sales_representative")
+
+    before = (await db.execute(text(
+        "SELECT apply_token_lookup, published_at FROM job_openings"
+        " WHERE id = :i"), {"i": str(opening_id)})).mappings().first()
+
+    await _add_category(db, user, opening_id, "marketing_officer")
+
+    after = (await db.execute(text(
+        "SELECT apply_token_lookup, published_at FROM job_openings"
+        " WHERE id = :i"), {"i": str(opening_id)})).mappings().first()
+
+    assert after["apply_token_lookup"] == before["apply_token_lookup"]
+    assert after["published_at"] == before["published_at"]
+
+    # And the original token still resolves, which is the observable form
+    # of the same claim.
+    resolved = await svc.resolve_apply_token(db, token)
+    assert resolved["id"] == opening_id
+
+
+@pytest.mark.asyncio
+async def test_the_same_link_now_offers_both_positions(db):
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="sales_representative")
+    await _add_category(db, user, opening_id, "logistics_driver",
+                        title="Delivery Driver (Enugu)", positions=2)
+
+    resolved = await svc.resolve_apply_token(db, token)
+    offered = {p["staff_category"]: p for p in resolved["positions_offered"]}
+    assert set(offered) == {"sales_representative", "logistics_driver"}
+    assert offered["logistics_driver"]["title"] == "Delivery Driver (Enugu)"
+    assert offered["logistics_driver"]["positions"] == 2
+
+
+@pytest.mark.asyncio
+async def test_the_public_link_never_exposes_the_screening_thresholds(db):
+    """What the company screens on is not the applicant's business.
+
+    An applicant who could read `min_years` and `keywords` would write their
+    application to the test rather than to the truth, and the screening
+    number would stop measuring anything.
+    """
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "logistics_driver",
+                        screen_criteria={"min_years": 3,
+                                         "keywords": "tanker, articulated"})
+
+    resolved = await svc.resolve_apply_token(db, token)
+    blob = repr(resolved)
+    assert "tanker" not in blob
+    assert "screen_criteria" not in blob
+    for position in resolved["positions_offered"]:
+        assert set(position) == {
+            "staff_category", "label", "title", "positions"}
+
+
+@pytest.mark.asyncio
+async def test_an_applicant_choosing_the_added_position_is_recorded_as_such(db):
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "logistics_driver")
+
+    await _apply(db, token, name="Ifeanyi Nwosu", phone="08055550001",
+                 staff_category="logistics_driver")
+
+    row = (await db.execute(text(
+        "SELECT full_name, staff_category FROM job_applications"
+        " WHERE opening_id = :o"), {"o": str(opening_id)})).mappings().first()
+    assert row["full_name"] == "Ifeanyi Nwosu"
+    assert row["staff_category"] == "logistics_driver"
+
+    # And the hiring desk sees the position applied for, not the advert's.
+    listed = await svc.list_applications(db, opening_id=opening_id)
+    assert [a["staff_category"] for a in listed] == ["logistics_driver"]
+
+
+@pytest.mark.asyncio
+async def test_a_single_position_advert_still_needs_no_choice(db):
+    """Nothing an existing link does may start failing.
+
+    A candidate half-way through the old form, or an integration posting the
+    old payload, sends no position at all. On a one-position advert that is
+    not ambiguous, so it is accepted and the one position recorded.
+    """
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="nurse_clinical")
+    await _apply(db, token, phone="08055550002")
+
+    stored = (await db.execute(text(
+        "SELECT staff_category FROM job_applications WHERE opening_id = :o"),
+        {"o": str(opening_id)})).scalar()
+    assert stored == "nurse_clinical"
+
+
+@pytest.mark.asyncio
+async def test_a_multi_position_advert_refuses_to_guess_the_position(db):
+    """Guessing is the one thing that must not happen here.
+
+    The position selects the screening thresholds AND the written paper.
+    Picking one on the applicant's behalf would assess them against a job
+    they never applied for and produce a mark that looks valid.
+    """
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "logistics_driver")
+
+    with pytest.raises(ValueError) as refused:
+        await _apply(db, token, phone="08055550003")
+    message = str(refused.value)
+    assert "choose the position" in message.lower()
+    # The message has to name the options, or it is not actionable.
+    assert "Accountant" in message and "Driver" in message
+
+    assert (await db.execute(text(
+        "SELECT count(*) FROM job_applications WHERE opening_id = :o"),
+        {"o": str(opening_id)})).scalar() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_position_not_on_the_advert_is_refused(db):
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "logistics_driver")
+
+    with pytest.raises(ValueError) as refused:
+        await _apply(db, token, phone="08055550004",
+                     staff_category="production_operator")
+    assert "not on this advert" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_each_position_is_screened_against_its_own_thresholds(db):
+    """Two applicants, one advert, different bars.
+
+    The driver asks for three years; the accountant for none. Screened
+    against a single set of thresholds, one of the two numbers would be
+    meaningless -- and there would be no way to tell which.
+    """
+    user = await _user(db)
+    opening = await svc.create_opening(db, data={
+        "staff_category": "accountant",
+        "screen_criteria": {"min_qualification": "hnd", "min_years": 1},
+    }, user=user)
+    opening_id = opening["id"]
+    published = await svc.publish_opening(
+        db, opening_id=opening_id, user=user)
+    token = _token(published["link"])
+    await _add_category(db, user, opening_id, "logistics_driver",
+                        screen_criteria={"min_qualification": "ssce",
+                                         "min_years": 8})
+
+    await _apply(db, token, name="Ngozi Eze", phone="08055550005",
+                 staff_category="accountant",
+                 highest_qualification="hnd", years_experience=4)
+    await _apply(db, token, name="Emeka Obi", phone="08055550006",
+                 staff_category="logistics_driver",
+                 highest_qualification="ssce", years_experience=4)
+
+    await svc.screen_opening(db, opening_id=opening_id, user=user)
+    scored = {a["full_name"]: a for a in
+              await svc.list_applications(db, opening_id=opening_id)}
+
+    # Four years clears the accountant's one-year bar and misses the
+    # driver's eight, so the two scores must differ.
+    assert scored["Ngozi Eze"]["screen_score"] is not None
+    assert scored["Emeka Obi"]["screen_score"] is not None
+    assert (scored["Ngozi Eze"]["screen_score"]
+            > scored["Emeka Obi"]["screen_score"])
+
+    driver = (await db.execute(text(
+        "SELECT screen_flags FROM job_applications WHERE full_name = 'Emeka Obi'"
+    ))).scalar()
+    if isinstance(driver, str):
+        import json as _json
+        driver = _json.loads(driver)
+    years = [c for c in driver if c.get("check") == "experience"]
+    # The number the driver was measured against is the DRIVER's eight,
+    # not the accountant's one. That is the whole claim of this test; the
+    # exact verdict band ("partial" four years short of eight) is
+    # analyse()'s business and is pinned by its own tests.
+    assert years and years[0]["required"] == 8
+    assert years[0]["verdict"] != "pass"
+
+
+@pytest.mark.asyncio
+async def test_a_position_with_no_thresholds_falls_back_to_the_adverts(db):
+    """Adding a position must not silently switch screening off.
+
+    A blank threshold box on the new position means "no answer given", not
+    "compare against nothing" -- so the advert's own thresholds, which is
+    what every advert used before today, still apply.
+    """
+    user = await _user(db)
+    opening = await svc.create_opening(db, data={
+        "staff_category": "accountant",
+        "screen_criteria": {"min_years": 5},
+    }, user=user)
+    opening_id = opening["id"]
+    published = await svc.publish_opening(
+        db, opening_id=opening_id, user=user)
+    await _add_category(db, user, opening_id, "store_keeper")
+
+    await _apply(db, _token(published["link"]), name="Blessing Udo",
+                 phone="08055550007", staff_category="store_keeper",
+                 years_experience=1)
+    await svc.screen_opening(db, opening_id=opening_id, user=user)
+
+    flags = (await db.execute(text(
+        "SELECT screen_flags FROM job_applications"
+        " WHERE full_name = 'Blessing Udo'"))).scalar()
+    if isinstance(flags, str):
+        import json as _json
+        flags = _json.loads(flags)
+    years = [c for c in flags if c.get("check") == "experience"]
+    assert years and years[0]["required"] == 5
+
+
+@pytest.mark.asyncio
+async def test_one_person_still_applies_only_once_per_advert(db):
+    """Deliberate, and worth stating.
+
+    Duplicate detection is per ADVERT, not per position. An advert covering
+    thirteen categories would otherwise let one person lodge thirteen
+    applications, and the hiring desk would be reading the same CV all day.
+    """
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+
+    await _apply(db, token, name="Chidi Alu", phone="08055550008",
+                 staff_category="accountant")
+    with pytest.raises(ValueError) as refused:
+        await _apply(db, token, name="Chidi Alu", phone="08055550008",
+                     staff_category="store_keeper")
+    assert "no need to apply twice" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_the_same_position_cannot_be_added_twice(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+    with pytest.raises(ValueError) as refused:
+        await _add_category(db, user, opening_id, "store_keeper")
+    assert "already on this advert" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_the_adverts_own_position_cannot_be_added_again_either(db):
+    """It is already there as the primary row, by construction."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    with pytest.raises(ValueError) as refused:
+        await _add_category(db, user, opening_id, "accountant")
+    assert "already on this advert" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_an_invented_position_is_refused(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    with pytest.raises(ValueError) as refused:
+        await _add_category(db, user, opening_id, "chief_vibes_officer")
+    assert "from the list" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_position_cannot_be_added_to_a_closed_advert(db):
+    """Otherwise the advert attracts applicants its own link then refuses."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await svc.close_opening(db, opening_id=opening_id, user=user,
+                            status="closed")
+    with pytest.raises(ValueError) as refused:
+        await _add_category(db, user, opening_id, "store_keeper")
+    assert "closed" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_the_primary_position_cannot_be_removed(db):
+    """The share message named it and job_openings still carries it."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    with pytest.raises(ValueError) as refused:
+        await svc.remove_opening_category(
+            db, opening_id=opening_id, staff_category="accountant", user=user)
+    assert "Close the advert instead" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_a_position_somebody_applied_for_cannot_be_removed(db):
+    """Removing it would leave their application attached to nothing."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+    await _apply(db, token, phone="08055550009",
+                 staff_category="store_keeper")
+
+    with pytest.raises(ValueError) as refused:
+        await svc.remove_opening_category(
+            db, opening_id=opening_id, staff_category="store_keeper",
+            user=user)
+    assert "attached to nothing" in str(refused.value)
+
+    # Still on the advert, and the application still reachable.
+    rows = await svc.list_opening_categories(db, opening_id=opening_id)
+    assert len(rows) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_position_nobody_applied_for_can_be_removed(db):
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+    await svc.remove_opening_category(
+        db, opening_id=opening_id, staff_category="store_keeper", user=user)
+
+    rows = await svc.list_opening_categories(db, opening_id=opening_id)
+    assert [r["staff_category"] for r in rows] == ["accountant"]
+    # And the link now offers one position again, so the form stops asking.
+    resolved = await svc.resolve_apply_token(db, token)
+    assert len(resolved["positions_offered"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_adding_and_removing_a_position_is_on_the_record(db):
+    """Who widened the advert, and while it was published, is auditable."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+    await svc.remove_opening_category(
+        db, opening_id=opening_id, staff_category="store_keeper", user=user)
+
+    events = (await db.execute(text(
+        "SELECT event_type, detail FROM recruitment_events"
+        " WHERE opening_id = :o AND event_type LIKE 'opening_category%'"
+        " ORDER BY created_at"), {"o": str(opening_id)})).mappings().all()
+    kinds = [e["event_type"] for e in events]
+    assert kinds == ["opening_category_added", "opening_category_removed"]
+    added = events[0]["detail"]
+    if isinstance(added, str):
+        import json as _json
+        added = _json.loads(added)
+    assert added["category"] == "store_keeper"
+    assert added["while_status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_the_advert_detail_lists_every_position(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+
+    detail = await svc.opening_detail(db, opening_id=opening_id)
+    assert [c["staff_category"] for c in detail["categories"]] == [
+        "accountant", "store_keeper"]
+    assert detail["categories"][0]["is_primary"] is True
+
+
+# ---------------------------------------------------------------------------
+# A paper per position
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_candidate_is_served_only_the_paper_for_their_position(db):
+    """A marketing applicant sitting the driver's written test would get a
+    mark out of 100 that measures nothing at all, and the composite would
+    carry it into the ranking as though it meant something."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "logistics_driver")
+
+    cand = await _apply(db, token, name="Uche Nnaji", phone="08055550010",
+                        staff_category="logistics_driver")
+
+    acct_bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user,
+        staff_category="accountant")
+    await hiring.publish_bank(db, bank_id=acct_bank["id"], user=user)
+    driver_bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user,
+        staff_category="logistics_driver")
+    await hiring.publish_bank(db, bank_id=driver_bank["id"], user=user)
+
+    home = await hiring.candidate_home(db, cand)
+    served = [t["bank_id"] for t in home["tests"]]
+    assert str(driver_bank["id"]) in served
+    assert str(acct_bank["id"]) not in served
+
+
+@pytest.mark.asyncio
+async def test_a_bank_for_a_position_not_on_the_advert_is_refused(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="accountant")
+    with pytest.raises(ValueError) as refused:
+        await hiring.generate_bank(
+            db, opening_id=opening_id, stage="written_mcq", user=user,
+            staff_category="logistics_driver")
+    assert "not a position on" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_an_old_bank_with_no_position_still_reaches_everybody(db):
+    """Every bank made before today has no category.
+
+    Those belong to the whole advert. If the new filter hid them, a live
+    vacancy would lose its written test the moment this deploys.
+    """
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="accountant")
+    await _add_category(db, user, opening_id, "store_keeper")
+    cand = await _apply(db, token, phone="08055550011",
+                        staff_category="store_keeper")
+
+    bank_id = await _published_bank(db, user, opening_id)
+    # Make it look like a bank from before the migration.
+    await db.execute(text(
+        "UPDATE question_banks SET staff_category = NULL WHERE id = :i"),
+        {"i": str(bank_id)})
+    await db.commit()
+
+    home = await hiring.candidate_home(db, cand)
+    served = [t["bank_id"] for t in home["tests"]]
+    assert str(bank_id) in served

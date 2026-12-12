@@ -23,6 +23,20 @@ import { PublicShell, Field, Notice, FEE_LINE, publicGet, publicPost } from './u
  * The fee notice is on the advert AND on the confirmation, because the
  * people most likely to be asked for money are the ones most likely to
  * have been sent the link by somebody they trust.
+ *
+ * SEVERAL POSITIONS, ONE LINK
+ * ---------------------------
+ * An advert may cover more than one position, and positions can be added to
+ * it after the link has gone out -- that is deliberate, because reissuing a
+ * link destroys the copy already in somebody's phone. So this page reads
+ * `positions_offered` from the server rather than assuming one job: with
+ * one position it asks nothing, and with several it asks which, as a
+ * REQUIRED choice with no pre-selected option.
+ *
+ * It is required and unselected on purpose. The answer decides which
+ * thresholds the application is screened against and which written paper
+ * the candidate is given, so a default would quietly assess somebody
+ * against a job they never applied for.
  */
 
 const QUALIFICATIONS = [
@@ -66,6 +80,15 @@ export default function ApplyPage({ token }) {
     return () => { live = false; };
   }, [token]);
 
+  // What this advert actually covers. An older server, or an advert whose
+  // categories predate this field, sends nothing -- then there is one
+  // position and nothing to ask.
+  const offered = useMemo(
+    () => (Array.isArray(opening && opening.positions_offered)
+      ? opening.positions_offered : []),
+    [opening]);
+  const mustChoose = offered.length > 1;
+
   const set = (key) => (event) => {
     const el = event.target;
     setForm((f) => ({
@@ -79,8 +102,11 @@ export default function ApplyPage({ token }) {
     if ((form.phone || '').replace(/[^0-9]/g, '').length < 10) {
       out.push('a phone number we can reach you on');
     }
+    if (mustChoose && !form.staff_category) {
+      out.push('the position you are applying for');
+    }
     return out;
-  }, [form]);
+  }, [form, mustChoose]);
 
   const submit = async () => {
     setBusy(true);
@@ -203,6 +229,22 @@ export default function ApplyPage({ token }) {
 
       <Notice tone="warning">{o.fee_notice || FEE_LINE}</Notice>
 
+      {mustChoose && (
+        <section style={{ marginBottom: 14 }}>
+          <h3 style={{ fontSize: 13, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#64748B', margin: '0 0 6px' }}>
+            Positions open under this advert
+          </h3>
+          <ul style={{ margin: 0, paddingLeft: 20, fontSize: 14, color: '#0F172A', lineHeight: 1.6 }}>
+            {offered.map((p) => (
+              <li key={p.staff_category}>
+                {p.title || p.label}
+                {p.positions > 1 ? ` -- ${p.positions} openings` : ''}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <h2 style={{ fontSize: 17, margin: '22px 0 4px', color: '#1B2170' }}>Apply</h2>
       <p style={{ fontSize: 13, color: '#64748B', margin: '0 0 14px' }}>
         Only your name and a phone number are required. Everything else helps
@@ -210,6 +252,24 @@ export default function ApplyPage({ token }) {
       </p>
 
       {error && <Notice tone="danger">{error}</Notice>}
+
+      {mustChoose && (
+        <Field label="Which position are you applying for?" required>
+          <select style={input} value={form.staff_category || ''}
+            onChange={set('staff_category')}>
+            <option value="">Select...</option>
+            {offered.map((p) => (
+              <option key={p.staff_category} value={p.staff_category}>
+                {p.title || p.label}
+              </option>
+            ))}
+          </select>
+          <div style={{ fontSize: 12, color: '#64748B', marginTop: 5 }}>
+            Choose one. You can apply for only one position under this
+            advert, and it is the one you will be assessed for.
+          </div>
+        </Field>
+      )}
 
       <Field label="Full name" required>
         <input style={input} value={form.full_name || ''} onChange={set('full_name')}
@@ -323,8 +383,8 @@ export default function ApplyPage({ token }) {
         {busy ? 'Submitting...' : 'Submit my application'}
       </button>
       <div style={{ fontSize: 12, color: '#64748B', marginTop: 10, textAlign: 'center' }}>
-        Submitting once is enough. A second application for the same role is
-        refused.
+        Submitting once is enough. A second application under this advert is
+        refused, even for a different position.
       </div>
     </PublicShell>
   );
