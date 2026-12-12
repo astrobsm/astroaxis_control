@@ -181,6 +181,13 @@ async def create_opening(session: AsyncSession, *, data: dict, user) -> dict:
     if etype not in EMPLOYMENT_TYPES:
         raise ValueError(f"{etype!r} is not an employment type.")
 
+    # Blank means "use the category name", which is what the form promises.
+    # Strip BEFORE falling back, so a field holding only spaces counts as
+    # blank rather than stripping down to nothing after the fallback is past.
+    title = (data.get("title") or "").strip() or STAFF_CATEGORIES[category]
+    if len(title) < 3:
+        raise ValueError("A job title needs at least three characters.")
+
     ref = await _next_ref(session, table="job_openings", prefix="BSM-JOB")
     row = (await session.execute(text("""
         INSERT INTO job_openings
@@ -196,7 +203,7 @@ async def create_opening(session: AsyncSession, *, data: dict, user) -> dict:
         RETURNING id, ref, status
     """), {
         "ref": ref,
-        "title": (data.get("title") or STAFF_CATEGORIES[category]).strip(),
+        "title": title,
         "cat": category,
         "dept": data.get("department"),
         "loc": data.get("location") or "Enugu",

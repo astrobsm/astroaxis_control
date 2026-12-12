@@ -1044,3 +1044,53 @@ async def test_every_optional_filter_actually_runs(db):
     assert await hb.list_packs(db, status_filter="issued") is not None
     assert await hb.acknowledgements(db) is not None
     assert await hb.acknowledgements(db, application_id=application_id) is not None
+
+
+# ---------------------------------------------------------------------------
+# The job title, when nobody typed one
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_blank_job_title_becomes_the_category_name(db):
+    """What the form promises, proved against a stored row.
+
+    The request model used to require a title, so this path was unreachable
+    from the screen: the person left the field blank, as the hint invited,
+    and got a validation error naming a field they had been told to skip.
+    """
+    user = await _user(db)
+    for sent in ({}, {"title": ""}, {"title": "   "}):
+        data = {"staff_category": "production_operator"}
+        data.update(sent)
+        opening = await svc.create_opening(db, data=data, user=user)
+        stored = (await db.execute(text(
+            "SELECT title FROM job_openings WHERE id = :i"),
+            {"i": str(opening["id"])})).scalar()
+        assert stored == svc.STAFF_CATEGORIES["production_operator"], sent
+
+
+@pytest.mark.asyncio
+async def test_a_typed_job_title_is_kept_as_typed(db):
+    user = await _user(db)
+    opening = await svc.create_opening(
+        db, data={"staff_category": "production_operator",
+                  "title": "  Night Line Supervisor  "}, user=user)
+    stored = (await db.execute(text(
+        "SELECT title FROM job_openings WHERE id = :i"),
+        {"i": str(opening["id"])})).scalar()
+    assert stored == "Night Line Supervisor"
+
+
+@pytest.mark.asyncio
+async def test_a_title_too_short_to_mean_anything_is_refused(db):
+    """The minimum moved out of the request model and into the service.
+
+    It has to be applied to the title that is actually stored, not to what
+    was sent, or the rule would be skipped exactly when the fallback runs.
+    """
+    user = await _user(db)
+    with pytest.raises(ValueError) as refused:
+        await svc.create_opening(
+            db, data={"staff_category": "production_operator", "title": "QC"},
+            user=user)
+    assert "three characters" in str(refused.value)

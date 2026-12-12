@@ -81,7 +81,12 @@ def _bad(exc: Exception) -> HTTPException:
 # ---------------------------------------------------------------------------
 
 class OpeningIn(BaseModel):
-    title: str = Field(..., min_length=3, max_length=200)
+    # Optional on purpose. The form offers "left blank, the category name is
+    # used", and create_opening implements that fallback -- but a required
+    # field here rejected the request before the fallback could run, so the
+    # documented behaviour was unreachable. The minimum length now lives in
+    # create_opening, applied to the title that is actually stored.
+    title: Optional[str] = Field(None, max_length=200)
     staff_category: str
     department: Optional[str] = None
     location: Optional[str] = None

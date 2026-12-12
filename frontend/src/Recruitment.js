@@ -54,10 +54,28 @@ const STATUS_TONE = {
   examined: 'warning', signed: 'success', void: 'neutral',
 };
 
+// A rejected field comes back from FastAPI as a LIST of error objects, not a
+// string, so putting body.detail straight into an Error produced the message
+// "[object Object]" -- which names neither the field nor the reason. Flatten
+// it to something the person at the desk can act on.
+function detailText(body) {
+  const d = body && body.detail;
+  if (typeof d === 'string') return d;
+  if (!Array.isArray(d)) return '';
+  return d.map((e) => {
+    const where = Array.isArray(e.loc)
+      ? e.loc.filter((part) => part !== 'body').join(' > ')
+      : '';
+    return where ? `${where}: ${e.msg}` : (e.msg || '');
+  }).filter(Boolean).join('; ');
+}
+
 async function api(path, options) {
   const res = await authedFetch(`/api/recruitment${path}`, options);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.detail || `Request failed (${res.status})`);
+  if (!res.ok) {
+    throw new Error(detailText(body) || `Request failed (${res.status})`);
+  }
   return body;
 }
 
@@ -96,7 +114,17 @@ export default function Recruitment({ notify }) {
   }, []);
 
   useEffect(() => {
-    api('/categories').then(setCategories).catch((e) => setError(e.message));
+    // /categories answers with the whole reference payload --
+    // {categories, employment_types, qualifications, statuses, ...} -- and
+    // this page reads only the first key. Keeping the envelope itself put an
+    // object where the "Advertise a position" dropdown expected a list, and
+    // the .map on it threw during render, which takes the entire module down
+    // to a blank page instead of spoiling one field. Unwrap it here, and
+    // only accept a list, so a change in that shape cannot do it again.
+    api('/categories').then((ref) => {
+      const list = ref && ref.categories;
+      setCategories(Array.isArray(list) ? list : []);
+    }).catch((e) => setError(e.message));
     loadOpenings();
   }, [loadOpenings]);
 
@@ -330,7 +358,7 @@ function NewOpening({ categories, busy, onClose, onSave }) {
         <Fld label="Category of staff needed" required>
           <select style={input} value={f.staff_category} onChange={set('staff_category')}>
             <option value="">Select...</option>
-            {categories.map((c) => (
+            {(Array.isArray(categories) ? categories : []).map((c) => (
               <option key={c.key} value={c.key}>{c.label}</option>
             ))}
           </select>
@@ -803,8 +831,8 @@ function Papers({ act, busy, openings }) {
           per candidate: a question nobody saw before it was asked cannot be
           compared between candidates or defended afterwards. Edit the draft
           to suit the vacancy, then publish.
-          {library && library.categories
-            && ` The library covers ${library.categories} staff categories.`}
+          {library && Array.isArray(library.categories)
+            && ` The library covers ${library.categories.length} staff categories.`}
         </Banner>
 
         {!banks ? <Skeleton h={140} /> : (

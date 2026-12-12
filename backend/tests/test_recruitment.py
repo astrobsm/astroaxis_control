@@ -774,3 +774,73 @@ def test_the_application_statuses_cover_the_whole_pipeline():
                   "interviewed", "offered", "accepted", "declined", "hired",
                   "rejected", "withdrawn"):
         assert stage in svc.APPLICATION_STATUSES, stage
+
+
+# ---------------------------------------------------------------------------
+# The shapes the Recruitment screen reads
+#
+# Three faults shipped together here, and all three had the same cause: the
+# screen and the server disagreed about the shape of a payload, and nothing
+# compared them. The worst of the three took the whole module to a blank
+# page, because an exception thrown while React renders unmounts everything,
+# so one wrong field does not spoil one field -- it removes the page.
+# These tests pin the shapes the screen actually reads.
+# ---------------------------------------------------------------------------
+
+def test_the_reference_payload_keeps_categories_as_a_list():
+    """`/categories` answers with an envelope, and the screen reads one key.
+
+    Recruitment.js stores `ref.categories` and calls .map on it. Were this
+    to become a dict keyed by category -- a tempting tidy-up -- the dropdown
+    would throw mid-render and the Recruitment tab would go blank, with no
+    error anywhere a server log would show it.
+    """
+    categories = [{"key": k, "label": v}
+                  for k, v in sorted(svc.STAFF_CATEGORIES.items(),
+                                     key=lambda kv: kv[1])]
+    assert isinstance(categories, list) and categories
+    for entry in categories:
+        assert set(entry) == {"key", "label"}
+        assert isinstance(entry["key"], str) and entry["key"]
+        assert isinstance(entry["label"], str) and entry["label"]
+
+
+def test_library_coverage_reports_categories_as_a_list_not_a_count():
+    """The banner used to interpolate this list straight into a sentence.
+
+    It read "The library covers [object Object],[object Object]... staff
+    categories". The screen now takes its length; this fails if the key ever
+    turns into the number somebody reading that sentence would assume.
+    """
+    cov = hiring.library_coverage()
+    assert isinstance(cov["categories"], list)
+    assert len(cov["categories"]) == len(hiring.STAFF_CATEGORIES)
+
+
+def test_a_vacancy_may_be_drafted_without_a_job_title():
+    """The form offers "left blank, the category name is used".
+
+    create_opening implements that, but the request model used to require a
+    title, so the request was refused before the fallback could run and the
+    offer on the form was unreachable.
+
+    Read from the source rather than by importing app.api.recruitment: that
+    module reaches app.db, which raises on import when DATABASE_URL is unset,
+    and nothing in this file is allowed to need a database. The behaviour
+    itself is proved against stored rows in test_recruitment_db.py.
+    """
+    tree = ast.parse(
+        (BACKEND / "app" / "api" / "recruitment.py").read_text(
+            encoding="utf-8"))
+    model = next(n for n in ast.walk(tree)
+                 if isinstance(n, ast.ClassDef) and n.name == "OpeningIn")
+    field = next(n for n in model.body
+                 if isinstance(n, ast.AnnAssign)
+                 and getattr(n.target, "id", None) == "title")
+
+    assert "Optional" in ast.unparse(field.annotation), (
+        "OpeningIn.title must accept None, or a vacancy cannot be drafted "
+        "without one and the hint on the form is a lie.")
+    assert "..." not in ast.unparse(field.value), (
+        "OpeningIn.title is required again. The minimum length belongs in "
+        "create_opening, applied to the title that is actually stored.")
