@@ -1,5 +1,6 @@
 ﻿import React, { useState, useEffect, Suspense } from 'react';
 import Login from './Login';
+import ErrorBoundary from './ui/ErrorBoundary';
 
 // AppMain is the whole ERP in one module. Loading it lazily keeps it out of
 // the entry chunk, which is what the public pages below actually need: a
@@ -262,9 +263,11 @@ function App() {
     const cardToken = window.location.pathname.slice('/verify-staff/'.length);
     if (cardToken) {
       return (
-        <Suspense fallback={<div style={{ padding: 32, fontFamily: 'sans-serif', color: '#475569' }}>Checking this card...</div>}>
-          <VerifyStaff token={decodeURIComponent(cardToken)} />
-        </Suspense>
+        <ErrorBoundary label="Staff card check">
+          <Suspense fallback={<div style={{ padding: 32, fontFamily: 'sans-serif', color: '#475569' }}>Checking this card...</div>}>
+            <VerifyStaff token={decodeURIComponent(cardToken)} />
+          </Suspense>
+        </ErrorBoundary>
       );
     }
   }
@@ -290,9 +293,11 @@ function App() {
         const t = path.slice(prefix.length);
         if (t) {
           return (
-            <Suspense fallback={<div style={{ padding: 32, fontFamily: 'sans-serif', color: '#475569' }}>Loading...</div>}>
-              <Page token={decodeURIComponent(t)} />
-            </Suspense>
+            <ErrorBoundary label="This page">
+              <Suspense fallback={<div style={{ padding: 32, fontFamily: 'sans-serif', color: '#475569' }}>Loading...</div>}>
+                <Page token={decodeURIComponent(t)} />
+              </Suspense>
+            </ErrorBoundary>
           );
         }
       }
@@ -492,16 +497,19 @@ function App() {
       )}
 
       <div style={{ flex: 1, overflow: 'auto', padding: '24px' }}>
-        {showSettings ? <Settings currentUser={currentUser} /> : (
-          <Suspense fallback={<div style={{ padding: '24px', color: '#475569' }}>Loading...</div>}>
-            <AppMain
-              currentUser={currentUser}
-              commUnread={commUnread}
-              markNoticesSeen={markNoticesSeen}
-              markMessagesSeen={markMessagesSeen}
-            />
-          </Suspense>
-        )}
+        <ErrorBoundary label={showSettings ? 'Settings' : 'The application'}
+          resetKey={showSettings ? 'settings' : 'app'}>
+          {showSettings ? <Settings currentUser={currentUser} /> : (
+            <Suspense fallback={<div style={{ padding: '24px', color: '#475569' }}>Loading...</div>}>
+              <AppMain
+                currentUser={currentUser}
+                commUnread={commUnread}
+                markNoticesSeen={markNoticesSeen}
+                markMessagesSeen={markMessagesSeen}
+              />
+            </Suspense>
+          )}
+        </ErrorBoundary>
       </div>
 
       {/* Notification animation styles */}

@@ -52,10 +52,20 @@ import ConsumptionAnalytics from './ConsumptionAnalytics';
 import ProductionOrderPanel from './ProductionOrderPanel';
 import { HideStaffControl, HiddenBadge, HiddenStaffPanel, UserStaffLinks } from './StaffVisibility';
 import StaffEngagement from './StaffEngagement';
+import ErrorBoundary from './ui/ErrorBoundary';
 // Lazy: the meeting module pulls in the conference UI, and most users
 // never open it. Keeping it out of the main bundle keeps the rest of
 // the ERP loading at the speed it did before meetings existed.
 const MeetingsModule = React.lazy(() => import('./Meetings'));
+
+// "productionCompletions" -> "Production Completions", for the panel that
+// stands in for a module that threw. The readable names are in the sidebar's
+// own closure and cannot be reached from here; a second copy of that list
+// would be a second list to keep in step, for one line of text.
+const moduleLabel = (key) => (key || 'This screen')
+  .replace(/([A-Z])/g, ' $1')
+  .replace(/^./, (c) => c.toUpperCase())
+  .trim();
 
 // Build stamp to verify fresh bundle after rebuilds
 const BUILD_TAG = 'v2026.03.04-offline-first';
@@ -3873,6 +3883,10 @@ ${short}
  )}
 
  <main className="main">
+ {/* One module failing must not take the rest of the ERP with it.
+     resetKey clears the panel when the person picks another module,
+     so walking away from a broken screen is a way out of it. */}
+ <ErrorBoundary label={moduleLabel(activeModule)} resetKey={activeModule}>
  {/* Per-module Responsibilities & Duties panel (collapsible) */}
  <ModuleInfo module={activeModule} />
  {/* Dashboard */}
@@ -11986,6 +12000,7 @@ ${short}
  </div>
  );
  })()}
+ </ErrorBoundary>
  </main>
 
  {/* Universal Modal */}
