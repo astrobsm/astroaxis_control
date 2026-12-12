@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 from datetime import date
 from pathlib import Path
 
@@ -35,6 +36,7 @@ os.environ.setdefault("SECRET_KEY", "recruitment-pure-tests-only-000000")
 from app.services import handbook_content as hbc          # noqa: E402
 from app.services import hiring                            # noqa: E402
 from app.services import hiring_questions as qlib          # noqa: E402
+from app.services import job_profiles as jp                 # noqa: E402
 from app.services import recruitment as svc                # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -844,3 +846,126 @@ def test_a_vacancy_may_be_drafted_without_a_job_title():
     assert "..." not in ast.unparse(field.value), (
         "OpeningIn.title is required again. The minimum length belongs in "
         "create_opening, applied to the title that is actually stored.")
+
+
+# ---------------------------------------------------------------------------
+# The draft job profiles that fill the "Advertise a position" form
+#
+# These go into a PUBLIC advert. Two of the constraints on them are not
+# matters of taste -- a pay figure invented here would be published and
+# would also become a screening threshold, and a certification claimed here
+# would be a statement this company made to every applicant who read it.
+# Both are enforced rather than trusted.
+# ---------------------------------------------------------------------------
+
+def test_every_staff_category_has_a_profile_and_no_profile_is_orphaned():
+    """The form offers the server's categories, so a gap is a blank form."""
+    assert set(jp.PROFILES) == set(svc.STAFF_CATEGORIES), (
+        "job_profiles.PROFILES and recruitment.STAFF_CATEGORIES have drifted. "
+        "A category with no profile fills nothing; a profile with no category "
+        "can never be reached.")
+
+
+def test_every_profile_is_complete_and_uses_values_the_server_accepts():
+    for key, profile in jp.PROFILES.items():
+        for field in ("title", "department", "reports_to", "employment_type",
+                      "summary", "responsibilities", "requirements"):
+            assert profile.get(field), f"{key} has no {field}"
+        assert profile["employment_type"] in svc.EMPLOYMENT_TYPES, key
+        # A title under three characters is refused by create_opening.
+        assert len(profile["title"].strip()) >= 3, key
+
+        crit = profile["screen_criteria"]
+        assert crit["min_qualification"] in svc.QUALIFICATION_RANK, key
+        assert isinstance(crit["min_years"], (int, float)), key
+        assert crit["min_years"] >= 0, key
+        assert isinstance(crit["licence_required"], bool), key
+        assert crit["keywords"] and all(
+            k == k.lower().strip() for k in crit["keywords"]), key
+
+
+def test_no_profile_carries_a_pay_figure():
+    """Pay is management's decision and it changes.
+
+    A number written here would be published in an advert and would also be
+    loaded as `salary_ceiling`, where it would score down every applicant
+    who asked for more than a figure nobody approved.
+    """
+    money = re.compile(
+        r"(?:₦|NGN|naira)\s*[\d,]+|[\d,]{4,}\s*(?:naira|NGN)"
+        r"|\bsalary\s+(?:of|is)\b|per\s+month\s*[:\-]?\s*[\d,]{4,}",
+        re.IGNORECASE)
+    for key, profile in jp.PROFILES.items():
+        for field in ("summary", "responsibilities", "requirements"):
+            found = money.search(profile[field])
+            assert not found, f"{key}.{field} names a pay figure: {found!r}"
+        assert "salary_ceiling" not in profile["screen_criteria"], key
+        assert "remuneration" not in profile, key
+
+
+def test_no_profile_claims_a_certification_the_company_may_not_hold():
+    """An advert is public, and this file cannot know what is true today.
+
+    The same rule the question library states in its own header: where this
+    content touches NAFDAC or GMP it describes what the company expects of
+    its staff, never what the company has been awarded.
+    """
+    claims = re.compile(
+        r"\b(?:ISO\s*\d{4,5}|certified|accredited|approved\s+by"
+        r"|NAFDAC[- ]registered|NAFDAC[- ]approved|GMP[- ]certified)\b",
+        re.IGNORECASE)
+    for key, profile in jp.PROFILES.items():
+        for field in ("summary", "responsibilities", "requirements"):
+            found = claims.search(profile[field])
+            assert not found, (
+                f"{key}.{field} claims {found.group(0)!r}. A job advert is "
+                "public; this file cannot know whether that is true today.")
+
+
+def test_a_profile_is_a_copy_so_one_advert_cannot_edit_the_next():
+    first = jp.profile_for("marketing_officer")
+    first["summary"] = "edited"
+    first["screen_criteria"]["min_years"] = 99
+    first["screen_criteria"]["keywords"].append("tampered")
+
+    second = jp.profile_for("marketing_officer")
+    assert second["summary"] != "edited"
+    assert second["screen_criteria"]["min_years"] != 99
+    assert "tampered" not in second["screen_criteria"]["keywords"]
+    assert jp.profile_for("no_such_category") is None
+
+
+def test_an_untouched_number_box_cannot_break_screening():
+    """The regression this normaliser exists for.
+
+    `analyse` treats `min_years` as set whenever it is not None, so the ""
+    an untouched number input sends reached `float("")` and raised. The
+    screening route answered 500 for an opening whose only fault was a box
+    nobody typed in.
+    """
+    cleaned = svc.clean_screen_criteria(
+        {"min_years": "", "salary_ceiling": "", "min_qualification": "",
+         "keywords": "", "licence_required": False})
+    assert cleaned == {}
+    # Proves the pair: the cleaned value is one `analyse` can compare.
+    svc.analyse(application={"years_experience": 3}, criteria=cleaned)
+
+
+def test_screening_thresholds_are_normalised_not_defaulted():
+    cleaned = svc.clean_screen_criteria({
+        "min_qualification": "  HND ", "min_years": "2",
+        "salary_ceiling": "150000", "licence_required": True,
+        "keywords": "Sales, , marketing ,SALES",
+    })
+    assert cleaned == {
+        "min_qualification": "hnd", "min_years": 2.0,
+        "salary_ceiling": 150000.0, "licence_required": True,
+        "keywords": ["sales", "marketing"],
+    }
+    # Unusable values are dropped, never turned into a zero that would fail
+    # every applicant who left the matching field blank.
+    assert svc.clean_screen_criteria({"min_years": "abc"}) == {}
+    assert svc.clean_screen_criteria({"min_years": -5}) == {}
+    assert svc.clean_screen_criteria({"min_qualification": "nonsense"}) == {}
+    assert svc.clean_screen_criteria(None) == {}
+    assert svc.clean_screen_criteria({"licence_required": False}) == {}

@@ -1094,3 +1094,78 @@ async def test_a_title_too_short_to_mean_anything_is_refused(db):
             db, data={"staff_category": "production_operator", "title": "QC"},
             user=user)
     assert "three characters" in str(refused.value)
+
+
+# ---------------------------------------------------------------------------
+# Screening thresholds, stored
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_an_advert_saved_from_a_blank_form_can_still_be_screened(db):
+    """End to end for the 500 that an untouched number box used to cause.
+
+    The form sends "" for a number field nobody typed in. Before the values
+    were cleaned, that "" was stored and `screen_application` raised on
+    `float("")` -- so screening an opening failed on an opening that looked
+    perfectly ordinary.
+    """
+    user = await _user(db)
+    opening = await svc.create_opening(db, data={
+        "staff_category": "marketing_officer",
+        "screen_criteria": {"min_years": "", "salary_ceiling": "",
+                            "min_qualification": "", "keywords": ""},
+    }, user=user)
+
+    stored = (await db.execute(text(
+        "SELECT screen_criteria FROM job_openings WHERE id = :i"),
+        {"i": str(opening["id"])})).scalar()
+    if isinstance(stored, str):
+        import json as _json
+        stored = _json.loads(stored)
+    assert stored == {}
+
+    published = await svc.publish_opening(
+        db, opening_id=opening["id"], user=user)
+    await _apply(db, _token(published["link"]), phone="08039998888")
+    # The point: this completes instead of raising.
+    done = await svc.screen_opening(db, opening_id=opening["id"], user=user)
+    assert done["screened"] == 1
+
+
+@pytest.mark.asyncio
+async def test_thresholds_from_a_standard_profile_survive_the_round_trip(db):
+    """What the form loads from a profile is what screening later compares."""
+    from app.services import job_profiles as jp
+
+    profile = jp.profile_for("marketing_officer")
+    user = await _user(db)
+    opening = await svc.create_opening(db, data={
+        "staff_category": "marketing_officer",
+        "title": profile["title"],
+        "department": profile["department"],
+        "reports_to": profile["reports_to"],
+        "summary": profile["summary"],
+        "responsibilities": profile["responsibilities"],
+        "requirements": profile["requirements"],
+        "screen_criteria": profile["screen_criteria"],
+    }, user=user)
+
+    row = (await db.execute(text(
+        "SELECT title, department, reports_to, summary, screen_criteria"
+        " FROM job_openings WHERE id = :i"),
+        {"i": str(opening["id"])})).mappings().first()
+    assert row["title"] == "Marketing Officer"
+    assert row["department"] == "Sales & Marketing"
+    assert row["reports_to"] == "Sales Manager"
+    assert "wound-care" in row["summary"]
+
+    crit = row["screen_criteria"]
+    if isinstance(crit, str):
+        import json as _json
+        crit = _json.loads(crit)
+    assert crit["min_qualification"] == "hnd"
+    assert crit["min_years"] == 2
+    assert "marketing" in crit["keywords"]
+    # No pay ceiling came from the profile, so salary is "not compared"
+    # rather than scored against a figure nobody approved.
+    assert "salary_ceiling" not in crit

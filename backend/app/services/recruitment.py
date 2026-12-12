@@ -170,6 +170,57 @@ async def log_event(session: AsyncSession, *, event_type: str,
 # Openings
 # ---------------------------------------------------------------------------
 
+def clean_screen_criteria(raw: Any) -> dict:
+    """Make screening thresholds safe to store and safe to compare against.
+
+    The form sends every number as a string and an untouched number field as
+    "". `analyse` treats `min_years` as set whenever it is not None, so a
+    stored "" reached `float("")` and raised -- the screening route answered
+    500 for an opening whose only fault was a box nobody typed in.
+
+    An unusable value is DROPPED rather than defaulted. A threshold that is
+    absent is reported as "not compared" and carries no weight either way,
+    which is the honest outcome; inventing a zero would silently fail every
+    applicant who left the matching field blank.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+
+    qual = str(raw.get("min_qualification") or "").strip().lower()
+    if qual in QUALIFICATION_RANK:
+        out["min_qualification"] = qual
+
+    for key in ("min_years", "salary_ceiling"):
+        value = raw.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number >= 0:
+            out[key] = number
+
+    if raw.get("licence_required"):
+        out["licence_required"] = True
+
+    words = raw.get("keywords")
+    if isinstance(words, str):
+        words = words.split(",")
+    if isinstance(words, (list, tuple)):
+        seen, kept = set(), []
+        for word in words:
+            word = str(word).strip().lower()
+            if word and word not in seen:
+                seen.add(word)
+                kept.append(word)
+        if kept:
+            out["keywords"] = kept
+
+    return out
+
+
 async def create_opening(session: AsyncSession, *, data: dict, user) -> dict:
     """Draft a vacancy. Drafts carry no link: nothing to leak yet."""
     category = (data.get("staff_category") or "").strip()
@@ -215,7 +266,7 @@ async def create_opening(session: AsyncSession, *, data: dict, user) -> dict:
         "resp": data.get("responsibilities"),
         "req": data.get("requirements"),
         "remun": data.get("remuneration"),
-        "crit": json.dumps(data.get("screen_criteria") or {}),
+        "crit": json.dumps(clean_screen_criteria(data.get("screen_criteria"))),
         "opens": data.get("opens_on"),
         "closes": data.get("closes_on"),
         "sw": data.get("screen_weight", 20),
@@ -379,7 +430,7 @@ async def update_opening(session: AsyncSession, *, opening_id, data: dict,
             params[key] = data[key]
     if "screen_criteria" in data:
         sets.append("screen_criteria = CAST(:crit AS JSONB)")
-        params["crit"] = json.dumps(data["screen_criteria"] or {})
+        params["crit"] = json.dumps(clean_screen_criteria(data["screen_criteria"]))
     if not sets:
         return {"ok": True, "changed": 0}
     await session.execute(text(

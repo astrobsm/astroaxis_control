@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Banner, Btn, Card, Chip, DataTable, ErrorBox, SectionTitle, Skeleton,
 } from './ui/kit';
 import { color, naira, radius, space } from './ui/theme';
 import { authedFetch } from './utils/api';
+import { mergeProfile } from './utils/jobProfile';
 
 /**
  * Recruitment and onboarding, from advertising a position to the signature
@@ -94,6 +95,10 @@ const patch = (path, payload) => api(path, {
 export default function Recruitment({ notify }) {
   const [tab, setTab] = useState('vacancies');
   const [categories, setCategories] = useState([]);
+  // The qualification ladder the server ranks against. It arrives in the
+  // same reference payload and was being discarded; the screening
+  // thresholds on a vacancy have to offer exactly these values.
+  const [qualifications, setQualifications] = useState([]);
   const [openings, setOpenings] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -124,6 +129,8 @@ export default function Recruitment({ notify }) {
     api('/categories').then((ref) => {
       const list = ref && ref.categories;
       setCategories(Array.isArray(list) ? list : []);
+      const quals = ref && ref.qualifications;
+      setQualifications(Array.isArray(quals) ? quals : []);
     }).catch((e) => setError(e.message));
     loadOpenings();
   }, [loadOpenings]);
@@ -145,8 +152,8 @@ export default function Recruitment({ notify }) {
   }, [say]);
 
   const shared = {
-    act, busy, say, categories, openings, loadOpenings, setOnceLink,
-    setError,
+    act, busy, say, categories, qualifications, openings, loadOpenings,
+    setOnceLink, setError,
   };
 
   return (
@@ -219,7 +226,8 @@ function OnceDialog({ data, onClose }) {
  * 1. Vacancies
  * ------------------------------------------------------------------ */
 
-function Vacancies({ act, busy, categories, openings, loadOpenings, setOnceLink }) {
+function Vacancies({ act, busy, categories, qualifications, openings,
+  loadOpenings, setOnceLink }) {
   const [creating, setCreating] = useState(false);
   const [detail, setDetail] = useState(null);
   const [closing, setClosing] = useState(null);
@@ -312,7 +320,7 @@ function Vacancies({ act, busy, categories, openings, loadOpenings, setOnceLink 
       </Card>
 
       {creating && (
-        <NewOpening categories={categories} busy={busy}
+        <NewOpening categories={categories} qualifications={qualifications} busy={busy}
           onClose={() => setCreating(false)}
           onSave={async (data) => {
             const out = await act(() => post('/openings', data),
@@ -342,21 +350,69 @@ function Vacancies({ act, busy, categories, openings, loadOpenings, setOnceLink 
   );
 }
 
-function NewOpening({ categories, busy, onClose, onSave }) {
+// Readable names for the qualification keys the server ranks against. A key
+// with no entry here is shown as it comes, so a new rung added on the server
+// appears in the list rather than vanishing from it.
+const QUAL_LABEL = {
+  none: 'No formal qualification', fslc: 'FSLC', ssce: 'SSCE', waec: 'WAEC',
+  neco: 'NECO', gce: 'GCE', trade_test: 'Trade test', nce: 'NCE', ond: 'OND',
+  nd: 'ND', hnd: 'HND', bsc: 'B.Sc', ba: 'B.A', beng: 'B.Eng',
+  bpharm: 'B.Pharm', bnsc: 'BNSc', rn: 'RN (Registered Nurse)',
+  rm: 'RM (Registered Midwife)', pgd: 'PGD', msc: 'M.Sc', mba: 'MBA',
+  mpharm: 'M.Pharm', mbbs: 'MBBS', phd: 'PhD',
+};
+
+function NewOpening({ categories, qualifications, busy, onClose, onSave }) {
   const [f, setF] = useState({
     staff_category: '', positions: 1, location: 'Enugu',
     employment_type: 'full_time', screen_weight: 20, written_weight: 30,
-    oral_weight: 50, pass_mark: 50,
+    oral_weight: 50, pass_mark: 50, screen_criteria: {},
   });
+  // What the last chosen category's profile put on the form. Anything still
+  // equal to this is text nobody has touched, and may be replaced when the
+  // category changes; anything different was typed by a person and is left
+  // alone. Without it, correcting the category after writing the advert
+  // would throw the advert away.
+  const applied = useRef(null);
+  const [profileNote, setProfileNote] = useState('');
+  const [profileBusy, setProfileBusy] = useState(false);
+
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
+  const setCrit = (k) => (e) => {
+    const raw = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    setF((s) => ({ ...s, screen_criteria: { ...(s.screen_criteria || {}), [k]: raw } }));
+  };
+  const crit = f.screen_criteria || {};
   const weightTotal = Number(f.screen_weight || 0) + Number(f.written_weight || 0)
     + Number(f.oral_weight || 0);
+
+  const chooseCategory = async (key) => {
+    setF((s) => ({ ...s, staff_category: key }));
+    setProfileNote('');
+    if (!key) return;
+    setProfileBusy(true);
+    try {
+      const draft = await api(`/job-profile/${encodeURIComponent(key)}`);
+      const was = applied.current;
+      setF((s) => ({ ...mergeProfile(s, draft, was), staff_category: key }));
+      applied.current = draft;
+      setProfileNote(draft.title || key);
+    } catch (e) {
+      // A category with no profile is not an error worth stopping for --
+      // the form still works, it is simply empty.
+      setProfileNote('');
+      applied.current = null;
+    } finally {
+      setProfileBusy(false);
+    }
+  };
 
   return (
     <Modal title="Advertise a position" onClose={onClose} wide>
       <Row>
         <Fld label="Category of staff needed" required>
-          <select style={input} value={f.staff_category} onChange={set('staff_category')}>
+          <select style={input} value={f.staff_category}
+            onChange={(e) => chooseCategory(e.target.value)}>
             <option value="">Select...</option>
             {(Array.isArray(categories) ? categories : []).map((c) => (
               <option key={c.key} value={c.key}>{c.label}</option>
@@ -367,6 +423,25 @@ function NewOpening({ categories, busy, onClose, onSave }) {
           <input style={input} value={f.title || ''} onChange={set('title')} />
         </Fld>
       </Row>
+
+      {profileBusy && (
+        <div style={{ fontSize: 12.5, color: color.textSecondary, marginBottom: space(1) }}>
+          Fetching the standard profile for this category...
+        </div>
+      )}
+      {!profileBusy && profileNote && (
+        <Banner tone="info" title={`Filled from the standard profile: ${profileNote}`}>
+          This is a <strong>draft</strong> written for a wound-care
+          manufacturer, not a finished advert. Read it, change anything that
+          does not match the post you are filling, and delete anything that
+          does not apply. Nothing is saved until you press Save.
+          <br /><br />
+          It carries <strong>no pay figure</strong> on purpose &mdash; what
+          the role pays is yours to decide and to type in below. Changing the
+          category again will refresh any wording you have not edited, and
+          leave anything you have written alone.
+        </Banner>
+      )}
       <Row>
         <Fld label="Department">
           <input style={input} value={f.department || ''} onChange={set('department')} />
@@ -405,6 +480,59 @@ function NewOpening({ categories, busy, onClose, onSave }) {
             value={f[k] || ''} onChange={set(k)} />
         </Fld>
       ))}
+
+      <Banner tone="info" title="What screening will compare an applicant against">
+        Screening compares each application against the thresholds below. A
+        threshold left blank is <strong>not</strong> counted as a failure
+        &mdash; it is reported as "not compared", and carries no weight
+        either way. Set none of them and screening can say nothing at all,
+        which is why the standard profile fills them in.
+      </Banner>
+      <Row>
+        <Fld label="Minimum qualification"
+          hint="Something close below it scores partly, not zero.">
+          <select style={input} value={crit.min_qualification || ''}
+            onChange={setCrit('min_qualification')}>
+            <option value="">No minimum &mdash; do not compare</option>
+            {(Array.isArray(qualifications) ? qualifications : []).map((q) => (
+              <option key={q} value={q}>{QUAL_LABEL[q] || q}</option>
+            ))}
+          </select>
+        </Fld>
+        <Fld label="Minimum years of experience">
+          <input style={input} type="number" min="0" step="0.5"
+            value={crit.min_years === undefined || crit.min_years === null
+              ? '' : crit.min_years}
+            onChange={setCrit('min_years')} />
+        </Fld>
+        <Fld label="Pay ceiling for this role"
+          hint="Blank by default. No figure is suggested for you.">
+          <input style={input} type="number" min="0"
+            value={crit.salary_ceiling === undefined || crit.salary_ceiling === null
+              ? '' : crit.salary_ceiling}
+            onChange={setCrit('salary_ceiling')} />
+        </Fld>
+      </Row>
+      <Fld label="Key terms to look for"
+        hint="Separated by commas. Matched against what the applicant wrote about themselves.">
+        <input style={input}
+          value={Array.isArray(crit.keywords) ? crit.keywords.join(', ')
+            : (crit.keywords || '')}
+          onChange={(e) => setF((s) => ({
+            ...s,
+            screen_criteria: {
+              ...(s.screen_criteria || {}),
+              keywords: e.target.value.split(',').map((k) => k.trim())
+                .filter(Boolean),
+            },
+          }))} />
+      </Fld>
+      <label style={{ display: 'flex', alignItems: 'center', gap: 8,
+        fontSize: 13, marginBottom: space(2), color: color.text }}>
+        <input type="checkbox" checked={!!crit.licence_required}
+          onChange={setCrit('licence_required')} />
+        A professional licence or registration is required for this role
+      </label>
 
       <Banner tone="info" title="How this candidate will be scored">
         The three weights decide the final mark. A stage nobody was measured

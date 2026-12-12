@@ -46,6 +46,7 @@ from app.db import get_session
 from app.models import User
 from app.services import handbook
 from app.services import hiring
+from app.services import job_profiles as profiles
 from app.services import recruitment as svc
 from app.services.audit import client_ip, device_position
 
@@ -264,6 +265,28 @@ async def categories(user: User = Depends(may_recruit)):
         "recommendations": list(hiring.RECOMMENDATIONS),
         "library": hiring.library_coverage(),
     }
+
+
+@router.get("/job-profile/{category}")
+async def job_profile(category: str, user: User = Depends(may_recruit)):
+    """A draft job profile to fill the "Advertise a position" form.
+
+    Fetched when a category is chosen, not bundled into /categories: the
+    thirteen profiles together are far larger than the rest of the reference
+    payload, and the form needs exactly one of them.
+
+    Everything returned is a DRAFT. It is company content, no regulator has
+    reviewed it, it carries no salary figure, and the person advertising the
+    role edits it before anything is saved. See services/job_profiles.py.
+    """
+    found = profiles.profile_for(category)
+    if not found:
+        raise HTTPException(
+            status_code=404,
+            detail=(f"There is no draft profile for {category!r}. "
+                    "Fill the advert in by hand, or add a profile for this "
+                    "category in services/job_profiles.py."))
+    return found
 
 
 # ---------------------------------------------------------------------------

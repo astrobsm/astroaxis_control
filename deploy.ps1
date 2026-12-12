@@ -465,6 +465,11 @@ $backendFiles = @(
     # main.py imports app.api.recruitment, finds nothing, and the startup
     # guard refuses to start the application at all.
     'backend/app/services/recruitment.py',
+    # The draft job profiles that fill the "Advertise a position" form.
+    # api/recruitment.py imports this at module level, so leaving it out of
+    # this list does not ship a form with nothing in it -- it stops the
+    # backend importing at all, and the startup guard refuses to start.
+    'backend/app/services/job_profiles.py',
     'backend/app/services/hiring.py',
     # The written question library. No language model is involved: a bank
     # is selected and shuffled from these, so this file IS the question
