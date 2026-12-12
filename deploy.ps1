@@ -508,6 +508,10 @@ $backendFiles = @(
     # that will use them, and the migration must be applied before
     # anything reads calendar_template_placements.
     'backend/alembic/versions/c3023456789d_calendar_template_rules.py',
+    # Stops the audit trail redacting module_key, pass_mark, passed and
+    # twenty-two other columns that hold no credential. Replaces the
+    # trigger function; adds no table.
+    'backend/alembic/versions/c4023456789e_audit_redaction.py',
     'backend/app/services/calendar.py',
     'backend/app/services/calendar_logs.py',
     'backend/app/services/calendar_rules.py',
