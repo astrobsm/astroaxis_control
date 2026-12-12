@@ -57,6 +57,8 @@ MIGRATION = "a7023456789z_recruitment.py"
 # One advert, several positions. Applied after the recruitment
 # migration because it adds columns to the tables that one creates.
 CATEGORIES_MIGRATION = "c5023456789f_opening_categories.py"
+# Essay answers and the marks a person still has to award.
+ESSAY_MIGRATION = "c6023456789g_essay_answers.py"
 
 # The recruitment tables reference users(id) and staff(id). Only the columns
 # this module actually reads are created here: a test fixture that mirrors
@@ -116,6 +118,8 @@ async def db():
             lambda c: apply_migration(c, CATEGORIES_MIGRATION))
         await conn.run_sync(
             lambda c: apply_migration(c, CATEGORIES_MIGRATION))
+        await conn.run_sync(lambda c: apply_migration(c, ESSAY_MIGRATION))
+        await conn.run_sync(lambda c: apply_migration(c, ESSAY_MIGRATION))
 
     maker = sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
     async with maker() as session:
@@ -1961,3 +1965,621 @@ async def test_an_edited_openings_count_reaches_the_public_page(db):
     offered = {p["staff_category"]: p for p in resolved["positions_offered"]}
     assert offered["store_keeper"]["positions"] == 6
     assert offered["store_keeper"]["title"] == "Stores Officer"
+
+
+# ---------------------------------------------------------------------------
+# Essays in a written paper
+#
+# The property everything else here protects: A PAPER WITH AN UNMARKED
+# ESSAY HAS NO PERCENTAGE. Not a provisional one, not the multiple-choice
+# half. `percent` feeds stage_scores, which feeds the composite, which
+# feeds the ranking, and none of those carry a "this is partial" flag. A
+# number that looks like a mark out of a hundred and is really a mark out
+# of the machine-readable part would decide who gets interviewed, and
+# nobody would go looking for it.
+# ---------------------------------------------------------------------------
+
+MCQ = {
+    "kind": "mcq",
+    "prompt": "In stores, FIFO means:",
+    "options": [{"key": "A", "text": "Fastest in, first out"},
+                {"key": "B", "text": "First in, first out"}],
+    "correct_option": "B",
+}
+
+ESSAY = {
+    "kind": "essay",
+    "prompt": "A carton arrives with a torn seal. What do you do, and why?",
+    "marking_guide": "0-3 accepts it; 4-7 quarantines; 8-10 records the batch",
+    "max_marks": 10,
+}
+
+
+async def _bank_with(session, user, opening_id, questions, *, publish=True,
+                     stage="written_mcq"):
+    """A bank holding exactly the questions given, nothing generated."""
+    bank = await hiring.generate_bank(
+        session, opening_id=opening_id, stage=stage, user=user)
+    await hiring.import_questions(
+        session, bank_id=bank["id"], questions=questions, mode="replace",
+        user=user)
+    # A generated bank is set to serve 15; these papers are shorter, and
+    # publish_bank rightly refuses to serve more questions than it holds.
+    await session.execute(text(
+        "UPDATE question_banks SET serve_count = :n WHERE id = :i"),
+        {"n": len(questions), "i": str(bank["id"])})
+    await session.commit()
+    if publish:
+        await hiring.publish_bank(session, bank_id=bank["id"], user=user)
+    return bank["id"]
+
+
+async def _served(session, attempt):
+    return {q["id"]: q for q in attempt["questions"]}
+
+
+# ---------------------------------------------------------------------------
+# What a question may be
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_an_essay_can_be_added_to_a_written_paper(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [MCQ, ESSAY],
+                               publish=False)
+
+    rows = (await db.execute(text(
+        "SELECT kind, max_marks FROM interview_questions"
+        " WHERE bank_id = :b ORDER BY seq"),
+        {"b": str(bank_id)})).mappings().all()
+    assert [r["kind"] for r in rows] == ["mcq", "essay"]
+    # A multiple-choice question defaults to one mark; an essay must say.
+    assert float(rows[0]["max_marks"]) == 1.0
+    assert float(rows[1]["max_marks"]) == 10.0
+
+
+@pytest.mark.asyncio
+async def test_an_essay_without_a_marking_scheme_is_refused(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user)
+    with pytest.raises(ValueError) as refused:
+        await hiring.add_question(db, bank_id=bank["id"], user=user, data={
+            "kind": "essay", "prompt": "Describe how you receive stock.",
+            "max_marks": 10})
+    assert "needs a marking scheme" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_an_essay_without_marks_is_refused(db):
+    """An essay worth one mark makes a paper almost all multiple choice."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user)
+    with pytest.raises(ValueError) as refused:
+        await hiring.add_question(db, bank_id=bank["id"], user=user, data={
+            "kind": "essay", "prompt": "Describe how you receive stock.",
+            "marking_guide": "up to ten for a full answer"})
+    assert "what an essay is worth" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_an_essay_with_options_is_refused(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user)
+    with pytest.raises(ValueError) as refused:
+        await hiring.add_question(db, bank_id=bank["id"], user=user, data={
+            "kind": "essay", "prompt": "Pick one and explain.",
+            "marking_guide": "marks for the explanation", "max_marks": 5,
+            "options": [{"key": "A", "text": "one"},
+                        {"key": "B", "text": "two"}]})
+    assert "no options" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_an_essay_cannot_go_in_an_oral_bank(db):
+    """An oral question is asked aloud; an essay is typed. Different thing."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="oral", user=user)
+    with pytest.raises(ValueError) as refused:
+        await hiring.add_question(db, bank_id=bank["id"], user=user, data={
+            "kind": "essay", "prompt": "Describe how you receive stock.",
+            "marking_guide": "up to ten", "max_marks": 10})
+    assert "typed by" in str(refused.value)
+
+
+# ---------------------------------------------------------------------------
+# Pasting a whole paper
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_whole_paper_can_be_imported_at_once(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user)
+
+    out = await hiring.import_questions(
+        db, bank_id=bank["id"], questions=[MCQ, ESSAY, MCQ], mode="replace",
+        user=user)
+    assert out["added"] == 3
+    assert out["kinds"] == {"mcq": 2, "essay": 1}
+    assert out["total_marks"] == 12.0
+    assert "essays" in out["note"]
+    # Replace cleared the generated questions rather than adding to them.
+    assert (await db.execute(text(
+        "SELECT count(*) FROM interview_questions WHERE bank_id = :b"),
+        {"b": str(bank["id"])})).scalar() == 3
+
+
+@pytest.mark.asyncio
+async def test_one_bad_question_refuses_the_whole_paste(db):
+    """Half a paper looks like a paper, and somebody would publish it."""
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user)
+    before = (await db.execute(text(
+        "SELECT count(*) FROM interview_questions WHERE bank_id = :b"),
+        {"b": str(bank["id"])})).scalar()
+
+    broken = dict(MCQ, correct_option="Z")
+    with pytest.raises(ValueError) as refused:
+        await hiring.import_questions(
+            db, bank_id=bank["id"], questions=[MCQ, broken, ESSAY],
+            mode="append", user=user)
+    message = str(refused.value)
+    assert "1 of 3" in message
+    # The message names WHICH one, or the author has to hunt.
+    assert "Q2" in message
+
+    after = (await db.execute(text(
+        "SELECT count(*) FROM interview_questions WHERE bank_id = :b"),
+        {"b": str(bank["id"])})).scalar()
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_append_keeps_what_is_there_and_numbers_after_it(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user)
+    generated = (await db.execute(text(
+        "SELECT count(*) FROM interview_questions WHERE bank_id = :b"),
+        {"b": str(bank["id"])})).scalar()
+
+    out = await hiring.import_questions(
+        db, bank_id=bank["id"], questions=[MCQ, ESSAY], mode="append",
+        user=user)
+    assert out["removed"] == 0
+    seqs = [r[0] for r in (await db.execute(text(
+        "SELECT seq FROM interview_questions WHERE bank_id = :b"
+        " ORDER BY seq"), {"b": str(bank["id"])})).all()]
+    assert len(seqs) == generated + 2
+    # No two questions share a position, or the paper reads as though one
+    # is missing.
+    assert len(set(seqs)) == len(seqs)
+
+
+@pytest.mark.asyncio
+async def test_a_paper_somebody_has_sat_cannot_be_replaced(db):
+    """The next candidate would sit a different paper under the same title
+    and pass mark, and the two marks would look comparable."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [MCQ])
+    cand = await _apply(db, token, phone="08066660001")
+    await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+
+    with pytest.raises(ValueError) as refused:
+        await hiring.import_questions(
+            db, bank_id=bank_id, questions=[MCQ, ESSAY], mode="replace",
+            user=user)
+    assert "already sat this paper" in str(refused.value)
+
+    # Adding to it is still allowed, and says so by working.
+    out = await hiring.import_questions(
+        db, bank_id=bank_id, questions=[ESSAY], mode="append", user=user)
+    assert out["added"] == 1
+
+
+@pytest.mark.asyncio
+async def test_an_empty_paste_is_refused(db):
+    user = await _user(db)
+    opening_id, _ = await _open_vacancy(db, user, category="store_keeper")
+    bank = await hiring.generate_bank(
+        db, opening_id=opening_id, stage="written_mcq", user=user)
+    with pytest.raises(ValueError):
+        await hiring.import_questions(
+            db, bank_id=bank["id"], questions=[], mode="append", user=user)
+
+
+# ---------------------------------------------------------------------------
+# Sitting a paper that has an essay in it
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_the_candidate_can_type_an_answer_and_come_back_to_it(db):
+    """An essay somebody spent ten minutes on must survive a dropped
+    connection, which is the whole reason answers save as they go."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [MCQ, ESSAY])
+    cand = await _apply(db, token, phone="08066660002")
+
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    essay = next(q for q in attempt["questions"] if q["kind"] == "essay")
+    await hiring.save_answer(
+        db, token=cand, attempt_id=attempt["attempt_id"],
+        question_id=essay["id"], chosen_option=None,
+        answer_text="I would quarantine the carton and tell the supervisor.")
+
+    again = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    resumed = next(q for q in again["questions"] if q["kind"] == "essay")
+    assert resumed["answer_text"] == (
+        "I would quarantine the carton and tell the supervisor.")
+    # And it counts as answered, or somebody who wrote three essays would
+    # be told they had answered nothing.
+    assert again["answered"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_served_paper_still_carries_no_scheme_and_no_key(db):
+    """The one property a candidate-reachable path may never lose."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [MCQ, ESSAY])
+    cand = await _apply(db, token, phone="08066660003")
+
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    blob = repr(attempt)
+    for secret in ("correct_option", "marking_guide", "model_answer",
+                   "quarantines", "First in, first out"):
+        if secret in ("First in, first out",):
+            continue  # that one is an option, and options are the question
+        assert secret not in blob, secret
+    for q in attempt["questions"]:
+        assert "marking_guide" not in q
+        assert "correct_option" not in q
+
+
+@pytest.mark.asyncio
+async def test_a_submitted_paper_with_an_unmarked_essay_has_no_percentage(db):
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [MCQ, ESSAY])
+    cand = await _apply(db, token, phone="08066660004")
+
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    served = await _served(db, attempt)
+    mcq = next(q for q in served.values() if q["kind"] == "mcq")
+    essay = next(q for q in served.values() if q["kind"] == "essay")
+    await hiring.save_answer(db, token=cand, attempt_id=attempt["attempt_id"],
+                             question_id=mcq["id"], chosen_option="B")
+    await hiring.save_answer(db, token=cand, attempt_id=attempt["attempt_id"],
+                             question_id=essay["id"], chosen_option=None,
+                             answer_text="Quarantine it and record the batch.")
+    await hiring.submit_attempt(db, token=cand,
+                                attempt_id=attempt["attempt_id"])
+
+    row = (await db.execute(text(
+        "SELECT score, max_score, percent, passed, pending_marks"
+        "  FROM test_attempts WHERE id = :i"),
+        {"i": attempt["attempt_id"]})).mappings().first()
+    # The multiple-choice mark is banked.
+    assert float(row["score"]) == 1.0
+    assert float(row["max_score"]) == 11.0
+    # And there is NO percentage, rather than 9% out of a paper the
+    # candidate has not been marked on.
+    assert row["percent"] is None
+    assert row["passed"] is None
+    assert float(row["pending_marks"]) == 10.0
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_paper_is_absent_from_the_composite_not_zero(db):
+    """This is why percent is left NULL rather than filled in part-way."""
+    user = await _user(db)
+    # With no thresholds there is nothing to screen against, and screening
+    # produces no score -- so the composite would have no stage at all and
+    # this test would be about the wrong thing.
+    opening_id, token = await _open_vacancy(
+        db, user, category="store_keeper",
+        screen_criteria={"min_qualification": "ssce", "min_years": 1})
+    bank_id = await _bank_with(db, user, opening_id, [MCQ, ESSAY])
+    cand = await _apply(db, token, phone="08066660005",
+                        highest_qualification="hnd", years_experience=4)
+    app_id = (await db.execute(text(
+        "SELECT id FROM job_applications WHERE opening_id = :o"),
+        {"o": str(opening_id)})).scalar()
+
+    # Screened FIRST, so the composite has a stage it can use. Screening
+    # only touches applications still at 'received', and submitting a test
+    # moves them to 'tested' -- so the order here is the order the desk
+    # actually works in, and reversing it silently screens nobody.
+    await svc.screen_opening(db, opening_id=opening_id, user=user)
+
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    essay = next(q for q in attempt["questions"] if q["kind"] == "essay")
+    await hiring.save_answer(db, token=cand, attempt_id=attempt["attempt_id"],
+                             question_id=essay["id"], chosen_option=None,
+                             answer_text="Quarantine it.")
+    await hiring.submit_attempt(db, token=cand,
+                                attempt_id=attempt["attempt_id"])
+
+    scores = await hiring.stage_scores(db, application_id=app_id)
+    assert scores["screen"] is not None
+    assert scores["written"] is None
+
+    out = hiring.composite(scores=scores,
+                           weights={"screen": 20, "written": 30, "oral": 50})
+    assert out["basis"] == ["screen"]
+    assert out["complete"] is False
+    # The weights were rescaled around the missing stage rather than the
+    # paper being scored zero, and the note says so to whoever reads the
+    # number.
+    assert "rescaled" in (out["note"] or "")
+    assert out["composite"] == scores["screen"]
+
+
+@pytest.mark.asyncio
+async def test_an_essay_nobody_answered_scores_zero_and_waits_for_no_one(db):
+    """There is nothing to read, so nobody is queued to read it."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [MCQ, ESSAY])
+    cand = await _apply(db, token, phone="08066660006")
+
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    mcq = next(q for q in attempt["questions"] if q["kind"] == "mcq")
+    await hiring.save_answer(db, token=cand, attempt_id=attempt["attempt_id"],
+                             question_id=mcq["id"], chosen_option="B")
+    await hiring.submit_attempt(db, token=cand,
+                                attempt_id=attempt["attempt_id"])
+
+    row = (await db.execute(text(
+        "SELECT percent, passed, pending_marks FROM test_attempts"
+        " WHERE id = :i"), {"i": attempt["attempt_id"]})).mappings().first()
+    assert float(row["pending_marks"]) == 0.0
+    # 1 of 11 marks. A real score, and a low one, which is the truth.
+    assert float(row["percent"]) == pytest.approx(9.09, abs=0.01)
+    assert row["passed"] is False
+
+
+# ---------------------------------------------------------------------------
+# Marking
+# ---------------------------------------------------------------------------
+
+async def _submitted_with_essay(db, user, *, phone):
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [MCQ, ESSAY])
+    cand = await _apply(db, token, phone=phone)
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    mcq = next(q for q in attempt["questions"] if q["kind"] == "mcq")
+    essay = next(q for q in attempt["questions"] if q["kind"] == "essay")
+    await hiring.save_answer(db, token=cand, attempt_id=attempt["attempt_id"],
+                             question_id=mcq["id"], chosen_option="B")
+    await hiring.save_answer(db, token=cand, attempt_id=attempt["attempt_id"],
+                             question_id=essay["id"], chosen_option=None,
+                             answer_text="Quarantine it and record the batch.")
+    await hiring.submit_attempt(db, token=cand,
+                                attempt_id=attempt["attempt_id"])
+    return opening_id, attempt["attempt_id"], essay["id"], mcq["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_paper_waiting_on_a_person_appears_on_the_marking_list(db):
+    user = await _user(db)
+    opening_id, attempt_id, _, _ = await _submitted_with_essay(
+        db, user, phone="08066660007")
+
+    waiting = await hiring.attempts_awaiting_marking(db)
+    assert [w["id"] for w in waiting] == [str(attempt_id)]
+    assert waiting[0]["essays_to_mark"] == 1
+    assert waiting[0]["pending_marks"] == 10.0
+    assert waiting[0]["category_label"] == "Store keeper"
+
+    # And it can be narrowed to one advert.
+    assert len(await hiring.attempts_awaiting_marking(
+        db, opening_id=opening_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_marker_sees_the_scheme_and_what_was_written(db):
+    user = await _user(db)
+    _, attempt_id, essay_id, _ = await _submitted_with_essay(
+        db, user, phone="08066660008")
+
+    paper = await hiring.attempt_for_marking(db, attempt_id=attempt_id)
+    essay = next(q for q in paper["questions"] if q["id"] == essay_id)
+    assert essay["answer_text"] == "Quarantine it and record the batch."
+    assert "quarantines" in essay["marking_guide"]
+    assert essay["awaiting_mark"] is True
+    assert paper["essays_to_mark"] == 1
+    assert "no percentage yet" in paper["note"]
+
+
+@pytest.mark.asyncio
+async def test_marking_the_essay_gives_the_paper_its_percentage(db):
+    user = await _user(db)
+    _, attempt_id, essay_id, _ = await _submitted_with_essay(
+        db, user, phone="08066660009")
+
+    out = await hiring.mark_essay_answer(
+        db, attempt_id=attempt_id, question_id=essay_id, marks=7,
+        note="Quarantine and batch named; no mention of who signs.",
+        user=user)
+    assert out["pending_marks"] == 0.0
+    # 1 for the tick-box, 7 of 10 for the essay, out of 11.
+    assert out["score"] == 8.0
+    assert out["percent"] == pytest.approx(72.73, abs=0.01)
+    assert out["passed"] is True
+    assert "feeds the composite" in out["note"]
+
+    row = (await db.execute(text(
+        "SELECT marks, marked_by, marked_at, marker_note FROM test_answers"
+        " WHERE attempt_id = :t AND question_id = :q"),
+        {"t": str(attempt_id), "q": str(essay_id)})).mappings().first()
+    assert float(row["marks"]) == 7.0
+    # A mark nobody owns cannot be explained when the candidate asks why.
+    assert str(row["marked_by"]) == str(user.id)
+    assert row["marked_at"] is not None
+    assert "who signs" in row["marker_note"]
+
+    assert await hiring.attempts_awaiting_marking(db) == []
+
+
+@pytest.mark.asyncio
+async def test_marking_is_on_the_record(db):
+    user = await _user(db)
+    _, attempt_id, essay_id, _ = await _submitted_with_essay(
+        db, user, phone="08066660010")
+    await hiring.mark_essay_answer(
+        db, attempt_id=attempt_id, question_id=essay_id, marks=5, user=user)
+
+    row = (await db.execute(text(
+        "SELECT actor_label, detail FROM recruitment_events"
+        " WHERE event_type = 'essay_marked'"))).mappings().first()
+    assert row is not None
+    assert row["actor_label"] == "Ada Admin"
+    detail = row["detail"]
+    if isinstance(detail, str):
+        import json as _json
+        detail = _json.loads(detail)
+    assert detail["marks"] == 5
+    assert detail["out_of"] == 10
+
+
+@pytest.mark.asyncio
+async def test_a_mark_above_what_the_question_is_worth_is_refused(db):
+    user = await _user(db)
+    _, attempt_id, essay_id, _ = await _submitted_with_essay(
+        db, user, phone="08066660011")
+
+    with pytest.raises(ValueError) as refused:
+        await hiring.mark_essay_answer(
+            db, attempt_id=attempt_id, question_id=essay_id, marks=30,
+            user=user)
+    assert "worth 10 marks" in str(refused.value)
+
+    with pytest.raises(ValueError):
+        await hiring.mark_essay_answer(
+            db, attempt_id=attempt_id, question_id=essay_id, marks=-1,
+            user=user)
+
+
+@pytest.mark.asyncio
+async def test_a_multiple_choice_answer_cannot_be_marked_by_hand(db):
+    """Otherwise a hand-entered mark quietly overrides the answer key."""
+    user = await _user(db)
+    _, attempt_id, _, mcq_id = await _submitted_with_essay(
+        db, user, phone="08066660012")
+
+    with pytest.raises(ValueError) as refused:
+        await hiring.mark_essay_answer(
+            db, attempt_id=attempt_id, question_id=mcq_id, marks=1,
+            user=user)
+    assert "scored against its correct option" in str(refused.value)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_cannot_be_changed_after_it_has_been_marked(db):
+    """The mark would stand over an answer nobody awarded it for."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [ESSAY])
+    cand = await _apply(db, token, phone="08066660013")
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    essay = attempt["questions"][0]
+    await hiring.save_answer(db, token=cand, attempt_id=attempt["attempt_id"],
+                             question_id=essay["id"], chosen_option=None,
+                             answer_text="First answer.")
+    await hiring.submit_attempt(db, token=cand,
+                                attempt_id=attempt["attempt_id"])
+    await hiring.mark_essay_answer(
+        db, attempt_id=attempt["attempt_id"], question_id=essay["id"],
+        marks=4, user=user)
+
+    # A submitted paper is already closed to saves, which is the first
+    # guard. The marked guard is the one that matters if that ever changes.
+    with pytest.raises((PermissionError, LookupError)):
+        await hiring.save_answer(
+            db, token=cand, attempt_id=attempt["attempt_id"],
+            question_id=essay["id"], chosen_option=None,
+            answer_text="Second, better answer.")
+
+
+@pytest.mark.asyncio
+async def test_a_mark_can_be_corrected_and_the_total_follows(db):
+    user = await _user(db)
+    _, attempt_id, essay_id, _ = await _submitted_with_essay(
+        db, user, phone="08066660014")
+    await hiring.mark_essay_answer(
+        db, attempt_id=attempt_id, question_id=essay_id, marks=3, user=user)
+    first = (await db.execute(text(
+        "SELECT percent FROM test_attempts WHERE id = :i"),
+        {"i": str(attempt_id)})).scalar()
+
+    out = await hiring.mark_essay_answer(
+        db, attempt_id=attempt_id, question_id=essay_id, marks=9,
+        note="Reread; it does name the batch record.", user=user)
+    assert out["score"] == 10.0
+    assert float(first) < out["percent"]
+
+
+@pytest.mark.asyncio
+async def test_an_unsubmitted_paper_cannot_be_marked(db):
+    """Marking a draft marks something that is not the final answer."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [ESSAY])
+    cand = await _apply(db, token, phone="08066660015")
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    essay = attempt["questions"][0]
+    await hiring.save_answer(db, token=cand, attempt_id=attempt["attempt_id"],
+                             question_id=essay["id"], chosen_option=None,
+                             answer_text="Half an answer so f")
+
+    with pytest.raises(ValueError) as refused:
+        await hiring.mark_essay_answer(
+            db, attempt_id=attempt["attempt_id"], question_id=essay["id"],
+            marks=2, user=user)
+    assert "not been submitted" in str(refused.value)
+
+    with pytest.raises(ValueError):
+        await hiring.attempt_for_marking(
+            db, attempt_id=attempt["attempt_id"])
+
+
+@pytest.mark.asyncio
+async def test_a_pure_multiple_choice_paper_still_marks_itself(db):
+    """Nothing about the old behaviour may change for a paper with no
+    essay in it -- every paper sat before today was one of those."""
+    user = await _user(db)
+    opening_id, token = await _open_vacancy(db, user, category="store_keeper")
+    bank_id = await _bank_with(db, user, opening_id, [MCQ, MCQ])
+    cand = await _apply(db, token, phone="08066660016")
+
+    attempt = await hiring.start_attempt(db, token=cand, bank_id=bank_id)
+    for q in attempt["questions"]:
+        await hiring.save_answer(
+            db, token=cand, attempt_id=attempt["attempt_id"],
+            question_id=q["id"], chosen_option="B")
+    await hiring.submit_attempt(db, token=cand,
+                                attempt_id=attempt["attempt_id"])
+
+    row = (await db.execute(text(
+        "SELECT percent, passed, pending_marks FROM test_attempts"
+        " WHERE id = :i"), {"i": attempt["attempt_id"]})).mappings().first()
+    assert float(row["percent"]) == 100.0
+    assert row["passed"] is True
+    assert float(row["pending_marks"]) == 0.0
+    assert await hiring.attempts_awaiting_marking(db) == []

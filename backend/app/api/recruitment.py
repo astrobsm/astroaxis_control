@@ -195,6 +195,23 @@ class QuestionIn(BaseModel):
     seq: Optional[int] = None
 
 
+class ImportQuestionsIn(BaseModel):
+    """A whole paper at once, parsed from markdown by the browser.
+
+    The browser owns the markdown SYNTAX (so the author sees a preview as
+    they type, with no round trip); the server owns what a valid question
+    IS. Neither duplicates the other, and a hand-built request cannot get
+    past validate_question by skipping the editor.
+    """
+    questions: List[QuestionIn]
+    mode: str = Field("append", description="append | replace")
+
+
+class MarkEssayIn(BaseModel):
+    marks: float = Field(..., ge=0, le=100)
+    note: Optional[str] = Field(None, max_length=2000)
+
+
 class QuestionPatch(BaseModel):
     competency: Optional[str] = None
     prompt: Optional[str] = None
@@ -657,6 +674,75 @@ async def add_question(bank_id: UUID, body: QuestionIn, request: Request,
     try:
         return await hiring.add_question(session, bank_id=bank_id, data=data,
                                          user=user, where=_where(request))
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.post("/banks/{bank_id}/questions/import")
+async def import_questions(bank_id: UUID, body: ImportQuestionsIn,
+                           request: Request,
+                           session: AsyncSession = Depends(get_session),
+                           user: User = Depends(may_recruit)):
+    """Write a whole paper at once, or refuse the whole paste.
+
+    All or nothing: a paste of forty questions where one block is malformed
+    leaves nothing behind, because half a paper looks like a paper and
+    somebody would publish it without noticing the missing half.
+    """
+    payload = []
+    for q in body.questions:
+        item = q.model_dump(exclude_unset=True)
+        if q.options is not None:
+            item["options"] = [o.model_dump() for o in q.options]
+        payload.append(item)
+    try:
+        return await hiring.import_questions(
+            session, bank_id=bank_id, questions=payload, mode=body.mode,
+            user=user, where=_where(request))
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.get("/marking")
+async def attempts_awaiting_marking(opening_id: Optional[UUID] = None,
+                                    session: AsyncSession = Depends(get_session),
+                                    user: User = Depends(may_recruit)):
+    """Submitted papers with essay marks still to award."""
+    return await hiring.attempts_awaiting_marking(
+        session, opening_id=opening_id)
+
+
+@router.get("/marking/{attempt_id}")
+async def attempt_for_marking(attempt_id: UUID,
+                              session: AsyncSession = Depends(get_session),
+                              user: User = Depends(may_recruit)):
+    """One paper laid out for the marker: prompt, scheme, what was written.
+
+    Names `marking_guide` and `model_answer`, so it is behind the manager
+    guard and is never reachable from a candidate route.
+    """
+    try:
+        return await hiring.attempt_for_marking(session, attempt_id=attempt_id)
+    except Exception as exc:
+        raise _bad(exc)
+
+
+@router.post("/marking/{attempt_id}/questions/{question_id}")
+async def mark_essay_answer(attempt_id: UUID, question_id: UUID,
+                            body: MarkEssayIn, request: Request,
+                            session: AsyncSession = Depends(get_session),
+                            user: User = Depends(may_recruit)):
+    """Award marks for one essay answer and re-total the paper.
+
+    The paper gets no percentage until nothing is left pending -- a partial
+    percentage would read as a mark out of a hundred and would flow into
+    the composite and the ranking as one.
+    """
+    try:
+        return await hiring.mark_essay_answer(
+            session, attempt_id=attempt_id, question_id=question_id,
+            marks=body.marks, note=body.note, user=user,
+            where=_where(request))
     except Exception as exc:
         raise _bad(exc)
 

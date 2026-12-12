@@ -66,6 +66,15 @@ from .recruitment import (
 # Used by name everywhere. Never inline the three confidential names.
 # ---------------------------------------------------------------------------
 
+# What a question can be.
+#   mcq   -- one right key, scored by the server
+#   essay -- typed by the candidate, marked by a person against a scheme
+#   oral  -- asked aloud by the panel, scored on the spot against a guide
+# `essay` and `oral` both carry a marking_guide and neither is auto-scored;
+# they differ in WHO types the answer, which decides whether the candidate's
+# test page needs a box for it.
+QUESTION_KINDS = ("mcq", "essay", "oral")
+
 CANDIDATE_COLUMNS = (
     "id, seq, kind, competency, prompt, options, max_marks")
 
@@ -296,23 +305,40 @@ async def bank_detail(session: AsyncSession, *, bank_id,
     return out
 
 
-async def add_question(session: AsyncSession, *, bank_id, data: dict, user,
-                       where: Optional[dict] = None) -> dict:
-    bank = (await session.execute(text(
-        "SELECT id, stage, status FROM question_banks WHERE id = :i"),
-        {"i": str(bank_id)})).mappings().first()
-    if not bank:
-        raise LookupError("No such question bank.")
+def validate_question(*, bank_stage: str, data: dict) -> dict:
+    """Check one question and return it normalised. Raises ValueError.
 
+    Pure: no database, no session. That is what lets a bulk import check
+    every question in a paste before writing any of them, and what lets
+    tests cover the rules without a database.
+    """
     kind = (data.get("kind")
-            or ("mcq" if bank["stage"] in ("written_mcq", "policy_mcq")
+            or ("mcq" if bank_stage in ("written_mcq", "policy_mcq")
                 else "oral"))
+    if kind not in QUESTION_KINDS:
+        raise ValueError(
+            f"{kind!r} is not a kind of question. Use one of: "
+            + ", ".join(QUESTION_KINDS) + ".")
+    if kind == "essay" and bank_stage == "oral":
+        raise ValueError(
+            "An oral bank's questions are asked by the panel and scored on "
+            "the spot -- that is the 'oral' kind. An 'essay' is typed by "
+            "the candidate in a written paper.")
+    if kind == "oral" and bank_stage in ("written_mcq", "policy_mcq"):
+        raise ValueError(
+            "An 'oral' question belongs to an oral bank. In a written "
+            "paper, a question the candidate types the answer to is an "
+            "'essay'.")
+
     prompt = (data.get("prompt") or "").strip()
     if not prompt:
         raise ValueError("A question needs a prompt.")
 
     options = data.get("options")
     correct = (data.get("correct_option") or "").strip() or None
+    guide = (data.get("marking_guide") or "").strip() or None
+    model = (data.get("model_answer") or "").strip() or None
+
     if kind == "mcq":
         if not options or len(options) < 2:
             raise ValueError("A multiple-choice question needs at least two "
@@ -320,25 +346,104 @@ async def add_question(session: AsyncSession, *, bank_id, data: dict, user,
         keys = [str(o.get("key") or "").strip() for o in options]
         if len(set(keys)) != len(keys) or "" in keys:
             raise ValueError("Every option needs its own key (A, B, C...).")
+        for o in options:
+            if not str(o.get("text") or "").strip():
+                raise ValueError(
+                    f"Option {o.get('key')} has no text. An empty option is "
+                    "one a candidate cannot choose between.")
         if correct not in keys:
             raise ValueError(
                 "Mark which option is correct, using one of its keys. A "
                 "multiple-choice question with no correct answer cannot be "
                 "scored.")
+    elif kind == "essay":
+        # The scheme is what makes an essay markable by somebody other than
+        # the person who wrote the question, and markable the same way
+        # twice. Without it the mark is an opinion with a number on it.
+        if not guide:
+            raise ValueError(
+                "An essay needs a marking scheme. Without one, two markers "
+                "will award different marks for the same answer and neither "
+                "will be wrong -- and the candidate cannot be told why they "
+                "got what they got.")
+        if not data.get("max_marks"):
+            raise ValueError(
+                "Say what an essay is worth. A multiple-choice question "
+                "defaults to one mark; an essay carrying the same as a "
+                "tick-box would make the written paper almost all multiple "
+                "choice however much is written.")
+        if options or correct:
+            raise ValueError(
+                "An essay has no options and no correct option. If it has a "
+                "single right answer, it is a multiple-choice question.")
     else:
-        if not (data.get("marking_guide") or "").strip():
+        if not guide:
             raise ValueError(
                 "An oral question needs a marking guide. Without one, two "
                 "interviewers will score the same answer differently and "
                 "neither will be wrong.")
 
-    seq = data.get("seq")
+    marks = data.get("max_marks")
+    if marks is not None:
+        try:
+            marks = float(marks)
+        except (TypeError, ValueError):
+            raise ValueError("What a question is worth has to be a number.")
+        if marks <= 0 or marks > 100:
+            raise ValueError(
+                f"{marks:g} is not a sensible number of marks for one "
+                "question. Use something between 1 and 100.")
+    else:
+        marks = 1.0 if kind == "mcq" else 5.0
+
+    competency = (data.get("competency") or "").strip() or None
+    if competency and len(competency) > 120:
+        raise ValueError("A competency label of over 120 characters is a "
+                         "sentence, not a label.")
+
+    return {
+        "kind": kind,
+        "prompt": prompt,
+        "competency": competency,
+        "options": list(options) if options else None,
+        "correct_option": correct,
+        "model_answer": model,
+        "marking_guide": guide,
+        "max_marks": marks,
+        "seq": data.get("seq"),
+    }
+
+
+async def add_question(session: AsyncSession, *, bank_id, data: dict, user,
+                       where: Optional[dict] = None) -> dict:
+    """Add one question by hand. Validation lives in validate_question, so
+    this route and the bulk import cannot drift apart."""
+    bank = (await session.execute(text(
+        "SELECT id, stage, status FROM question_banks WHERE id = :i"),
+        {"i": str(bank_id)})).mappings().first()
+    if not bank:
+        raise LookupError("No such question bank.")
+
+    q = validate_question(bank_stage=bank["stage"], data=data)
+
+    seq = q["seq"]
     if seq is None:
         seq = ((await session.execute(text(
             "SELECT coalesce(max(seq), 0) + 1 FROM interview_questions"
             " WHERE bank_id = :b"), {"b": str(bank_id)})).scalar() or 1)
 
-    row = (await session.execute(text("""
+    row = await _insert_question(session, bank_id=bank_id, seq=seq, q=q)
+    await log_event(session, event_type="question_added", actor=user,
+                    where=where,
+                    detail={"bank_id": str(bank_id), "kind": q["kind"]})
+    await session.commit()
+    return {"ok": True, "id": str(row["id"]), "seq": row["seq"]}
+
+
+async def _insert_question(session: AsyncSession, *, bank_id, seq, q: dict):
+    """The INSERT, once, so add_question and import_questions write the
+    same columns in the same way."""
+    return (await session.execute(text("""
         INSERT INTO interview_questions
             (bank_id, seq, kind, competency, prompt, options,
              correct_option, model_answer, marking_guide, max_marks)
@@ -346,20 +451,141 @@ async def add_question(session: AsyncSession, *, bank_id, data: dict, user,
                 :correct, :model, :guide, :mm)
         RETURNING id, seq
     """), {
-        "b": str(bank_id), "seq": seq, "k": kind,
-        "comp": data.get("competency"), "p": prompt,
-        "opts": json.dumps(options) if options else None,
-        "correct": correct,
-        "model": data.get("model_answer"),
-        "guide": data.get("marking_guide"),
-        "mm": data.get("max_marks") or (1 if kind == "mcq" else 5),
+        "b": str(bank_id), "seq": seq, "k": q["kind"],
+        "comp": q["competency"], "p": q["prompt"],
+        "opts": json.dumps(q["options"]) if q["options"] else None,
+        "correct": q["correct_option"],
+        "model": q["model_answer"],
+        "guide": q["marking_guide"],
+        "mm": q["max_marks"],
     })).mappings().first()
 
-    await log_event(session, event_type="question_added", actor=user,
+
+async def import_questions(session: AsyncSession, *, bank_id,
+                           questions: list, mode: str, user,
+                           where: Optional[dict] = None) -> dict:
+    """Write a whole paper at once, or refuse the whole paste.
+
+    ALL OR NOTHING, AND WHY
+    A paste of forty questions where the thirty-first is malformed must not
+    leave thirty behind. Half a paper looks like a paper: somebody would
+    publish it without noticing the missing ten. So every question is
+    validated before any is written, and the errors come back with the
+    index of the block that caused each one so the author can find it.
+
+    REPLACE IS REFUSED ON A PAPER CANDIDATES HAVE SAT
+    `served_ids` means a paper already sat can still be reconstructed, so
+    replacing does not corrupt a past attempt. What it does do is make the
+    next candidate sit a different paper under the same title and pass
+    mark, and then two people's marks are not comparable although they look
+    it. Draft banks may be replaced freely; that is what a draft is for.
+    """
+    if mode not in ("append", "replace"):
+        raise ValueError(
+            f"{mode!r} is not a way to import. Use 'append' or 'replace'.")
+    if not isinstance(questions, list) or not questions:
+        raise ValueError("There are no questions in that.")
+    if len(questions) > 300:
+        raise ValueError(
+            f"{len(questions)} questions in one paste is more than this "
+            "accepts (300). Split it.")
+
+    bank = (await session.execute(text(
+        "SELECT id, stage, status, title FROM question_banks WHERE id = :i"),
+        {"i": str(bank_id)})).mappings().first()
+    if not bank:
+        raise LookupError("No such question bank.")
+
+    attempts = (await session.execute(text(
+        "SELECT count(*) FROM test_attempts WHERE bank_id = :b"),
+        {"b": str(bank_id)})).scalar() or 0
+
+    if mode == "replace":
+        if attempts:
+            raise ValueError(
+                f"{attempts} candidate(s) have already sat this paper. "
+                "Replacing its questions now would mean the next candidate "
+                "sits a different paper under the same title and pass mark, "
+                "and the two marks would look comparable without being so. "
+                "Retire this bank and generate a new one instead.")
+        if bank["status"] == "retired":
+            raise ValueError(
+                "This paper is retired. Its questions are kept so past "
+                "marks can be explained.")
+    elif bank["status"] == "retired":
+        raise ValueError(
+            "This paper is retired. Add questions to a live one instead.")
+
+    # Validate everything first. Nothing is written until all of it passes.
+    cleaned, problems = [], []
+    for i, raw in enumerate(questions):
+        if not isinstance(raw, dict):
+            problems.append({"index": i, "error": "That is not a question."})
+            continue
+        try:
+            cleaned.append(validate_question(bank_stage=bank["stage"],
+                                             data=raw))
+        except ValueError as exc:
+            problems.append({"index": i, "error": str(exc),
+                             "prompt": str(raw.get("prompt") or "")[:120]})
+    if problems:
+        raise ValueError(
+            f"{len(problems)} of {len(questions)} questions cannot be "
+            "saved, so none were. " + " | ".join(
+                f"Q{p['index'] + 1}: {p['error']}" for p in problems[:6])
+            + (" ..." if len(problems) > 6 else ""))
+
+    removed = 0
+    if mode == "replace":
+        # The answers reference the questions, so a question anybody has
+        # answered cannot be deleted. Those banks are refused above; this
+        # delete therefore only ever touches a draft nobody has sat.
+        removed = len((await session.execute(text(
+            "DELETE FROM interview_questions WHERE bank_id = :b"
+            " RETURNING id"), {"b": str(bank_id)})).all())
+        base = 0
+    else:
+        base = (await session.execute(text(
+            "SELECT coalesce(max(seq), 0) FROM interview_questions"
+            " WHERE bank_id = :b"), {"b": str(bank_id)})).scalar() or 0
+
+    written = []
+    for n, q in enumerate(cleaned, start=1):
+        row = await _insert_question(
+            session, bank_id=bank_id, seq=base + n, q=q)
+        written.append({"id": str(row["id"]), "seq": row["seq"],
+                        "kind": q["kind"], "max_marks": q["max_marks"]})
+
+    counts = {}
+    total_marks = 0.0
+    for q in cleaned:
+        counts[q["kind"]] = counts.get(q["kind"], 0) + 1
+        total_marks += q["max_marks"]
+
+    await log_event(session, event_type="questions_imported", actor=user,
                     where=where,
-                    detail={"bank_id": str(bank_id), "kind": kind})
+                    detail={"bank_id": str(bank_id), "mode": mode,
+                            "added": len(written), "removed": removed,
+                            "kinds": counts})
     await session.commit()
-    return {"ok": True, "id": str(row["id"]), "seq": row["seq"]}
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "added": len(written),
+        "removed": removed,
+        "kinds": counts,
+        "total_marks": total_marks,
+        "questions": written,
+        "note": (
+            f"{len(written)} question(s) saved, worth {total_marks:g} marks "
+            f"in all. The paper is a {bank['status']}"
+            + (". Nothing reaches a candidate until you publish it."
+               if bank["status"] == "draft" else ".")
+            + (f" {counts['essay']} of them are essays and will need marking "
+               "by hand before the paper has a percentage."
+               if counts.get("essay") else "")),
+    }
 
 
 async def update_question(session: AsyncSession, *, question_id, data: dict,
@@ -484,7 +710,11 @@ async def publish_bank(session: AsyncSession, *, bank_id, user,
                 problems.append(
                     "a multiple-choice question has no correct option marked")
         elif not (r["marking_guide"] or "").strip():
-            problems.append("an oral question has no marking guide")
+            # An essay and an oral question both need a scheme, and saying
+            # "oral" about an essay sends the author to the wrong paper.
+            problems.append(
+                "an essay has no marking scheme" if r["kind"] == "essay"
+                else "an oral question has no marking guide")
     if problems:
         raise ValueError(
             "Cannot publish: " + "; ".join(sorted(set(problems)))
@@ -1009,13 +1239,17 @@ async def start_attempt(session: AsyncSession, *, token: str, bank_id,
         await session.commit()
 
     questions = await _served_questions(session, served)
-    answered = {str(r["question_id"]): r["chosen_option"] for r in
-                (await session.execute(text(
-                    "SELECT question_id, chosen_option FROM test_answers"
-                    " WHERE attempt_id = :t"),
-                    {"t": attempt_id})).mappings().all()}
+    # Resuming must hand back what the candidate typed, or an essay they
+    # spent ten minutes on vanishes the first time their connection drops.
+    saved = {str(r["question_id"]): r for r in
+             (await session.execute(text(
+                 "SELECT question_id, chosen_option, answer_text"
+                 "  FROM test_answers WHERE attempt_id = :t"),
+                 {"t": attempt_id})).mappings().all()}
     for q in questions:
-        q["chosen_option"] = answered.get(q["id"])
+        row = saved.get(q["id"])
+        q["chosen_option"] = row["chosen_option"] if row else None
+        q["answer_text"] = row["answer_text"] if row else None
 
     return {
         "attempt_id": attempt_id,
@@ -1025,7 +1259,12 @@ async def start_attempt(session: AsyncSession, *, token: str, bank_id,
         "expires_at": expires_at,
         "duration_minutes": bank["duration_minutes"],
         "questions": questions,
-        "answered": len(answered),
+        # An answer counts as given if a box was ticked or something was
+        # typed. A blank row -- written when an essay nobody answered is
+        # scored zero -- is not an answer.
+        "answered": sum(
+            1 for r in saved.values()
+            if r["chosen_option"] or (r["answer_text"] or "").strip()),
     }
 
 
@@ -1054,14 +1293,21 @@ async def _served_questions(session: AsyncSession,
 
 async def save_answer(session: AsyncSession, *, token: str, attempt_id,
                       question_id, chosen_option: Optional[str],
+                      answer_text: Optional[str] = None,
                       where: Optional[dict] = None) -> dict:
     """Record one answer. Saved as the candidate goes, so a dropped
     connection on Enugu mobile data does not lose the paper.
 
+    `chosen_option` is a multiple-choice key; `answer_text` is what was
+    typed for an essay. Both are accepted on one call because the candidate
+    page saves every answer the same way and the kind of the question is
+    not the candidate device's business to assert.
+
     `is_correct` and `marks` are deliberately NOT computed here. Writing
     them on save would mean the row the candidate's own device just caused
     to be written contains the answer, and a response that differs by
-    correctness is a response that leaks it.
+    correctness is a response that leaks it. The same goes for an essay:
+    nothing about the marking scheme is read on this path.
     """
     app = await resolve_candidate_token(session, token)
     attempt = (await session.execute(text("""
@@ -1079,16 +1325,38 @@ async def save_answer(session: AsyncSession, *, token: str, attempt_id,
     if str(question_id) not in served:
         raise PermissionError("That question was not part of your paper.")
 
+    # A re-save after a person has marked the essay would silently change
+    # the answer under the mark. Refused, and the mark is the reason.
+    marked = (await session.execute(text(
+        "SELECT marked_at FROM test_answers"
+        " WHERE attempt_id = :t AND question_id = :q"),
+        {"t": str(attempt_id), "q": str(question_id)})).scalar()
+    if marked is not None:
+        raise PermissionError(
+            "This answer has already been marked and cannot be changed.")
+
+    text_value = answer_text if answer_text is None else str(answer_text)
+    if text_value is not None and len(text_value) > 20000:
+        raise ValueError(
+            "That answer is longer than this paper accepts (20,000 "
+            "characters). Shorten it; nothing you have typed is lost.")
+
     await session.execute(text("""
-        INSERT INTO test_answers (attempt_id, question_id, chosen_option)
-        VALUES (:t, :q, :c)
+        INSERT INTO test_answers
+            (attempt_id, question_id, chosen_option, answer_text)
+        VALUES (:t, :q, :c, :txt)
         ON CONFLICT (attempt_id, question_id)
-        DO UPDATE SET chosen_option = :c, answered_at = now()
-    """), {"t": str(attempt_id), "q": str(question_id), "c": chosen_option})
+        DO UPDATE SET
+            chosen_option = coalesce(:c, test_answers.chosen_option),
+            answer_text = coalesce(:txt, test_answers.answer_text),
+            answered_at = now()
+    """), {"t": str(attempt_id), "q": str(question_id),
+           "c": chosen_option, "txt": text_value})
     await session.commit()
     answered = (await session.execute(text(
         "SELECT count(*) FROM test_answers WHERE attempt_id = :t"
-        " AND chosen_option IS NOT NULL"),
+        "   AND (chosen_option IS NOT NULL"
+        "        OR coalesce(btrim(answer_text), '') <> '')"),
         {"t": str(attempt_id)})).scalar() or 0
     return {"ok": True, "answered": answered, "of": len(served)}
 
@@ -1152,9 +1420,31 @@ async def _mark_attempt(session: AsyncSession, *, attempt_id,
     Runs behind the submit call and behind a manager re-mark. This is the
     only place `correct_option` is read, and nothing it returns reaches a
     candidate-facing response.
+
+    MULTIPLE CHOICE IS SCORED HERE. AN ESSAY IS NOT.
+    A multiple-choice question has one right key and the server knows it.
+    An essay has a marking scheme a person reads against, so its marks are
+    left for `mark_essay_answer` and counted in `pending_marks` instead.
+
+    WHILE ANY MARKS ARE PENDING, THERE IS NO PERCENTAGE.
+    Filling `percent` in from the multiple-choice half would publish a
+    number that looks like a mark out of a hundred and is really a mark out
+    of the part a machine could read. It would then flow into
+    `stage_scores`, the composite and the ranking with nothing anywhere
+    saying it was partial. `stage_scores` already treats NULL as "this
+    stage has not been scored" and `composite()` already renormalises
+    around a missing stage with a note, so leaving it NULL carries the
+    truth through the whole system for free.
+
+    AN ESSAY NOBODY ANSWERED IS NOT PENDING.
+    It scores zero and waits for no one. That is not a judgement about the
+    quality of an answer -- there is no answer to read. An essay WITH text
+    is pending until a person has read it.
     """
     rows = (await session.execute(text("""
-        SELECT q.id, q.correct_option, q.max_marks, a.chosen_option
+        SELECT q.id, q.kind, q.correct_option, q.max_marks,
+               a.chosen_option, a.answer_text, a.marks AS awarded,
+               a.marked_at
         FROM interview_questions q
         LEFT JOIN test_answers a
                ON a.question_id = q.id AND a.attempt_id = :t
@@ -1163,10 +1453,39 @@ async def _mark_attempt(session: AsyncSession, *, attempt_id,
 
     score = 0.0
     max_score = 0.0
+    pending = 0.0
     answered = 0
+    essays = 0
+    essays_marked = 0
+
     for r in rows:
         mm = _num(r["max_marks"]) or 1.0
         max_score += mm
+
+        if r["kind"] == "essay":
+            essays += 1
+            written = (r["answer_text"] or "").strip()
+            if written:
+                answered += 1
+            if r["marked_at"] is not None:
+                # A person has read it. Their mark stands; this function
+                # must never overwrite it.
+                essays_marked += 1
+                score += _num(r["awarded"]) or 0.0
+            elif not written:
+                # Nothing to read. Zero, recorded as such, and not queued
+                # for somebody to sit and mark an empty box.
+                await session.execute(text("""
+                    INSERT INTO test_answers
+                        (attempt_id, question_id, marks, is_correct)
+                    VALUES (:t, :q, 0, NULL)
+                    ON CONFLICT (attempt_id, question_id)
+                    DO UPDATE SET marks = 0
+                """), {"t": str(attempt_id), "q": str(r["id"])})
+            else:
+                pending += mm
+            continue
+
         chosen = (r["chosen_option"] or "").strip()
         if chosen:
             answered += 1
@@ -1179,17 +1498,230 @@ async def _mark_attempt(session: AsyncSession, *, attempt_id,
         """), {"c": bool(correct), "m": marks, "t": str(attempt_id),
                "q": str(r["id"])})
 
-    percent = round(score / max_score * 100, 2) if max_score else None
-    passed = (percent is not None and percent >= pass_mark)
+    if pending > 0:
+        percent = None
+        passed = None
+    else:
+        percent = round(score / max_score * 100, 2) if max_score else None
+        passed = (percent is not None and percent >= pass_mark)
+
     await session.execute(text("""
         UPDATE test_attempts
            SET submitted_at = coalesce(submitted_at, now()),
-               score = :s, max_score = :ms, percent = :p, passed = :pass
+               score = :s, max_score = :ms, percent = :p, passed = :pass,
+               pending_marks = :pending
          WHERE id = :i
     """), {"s": score, "ms": max_score, "p": percent, "pass": passed,
-           "i": str(attempt_id)})
+           "pending": pending, "i": str(attempt_id)})
+
     return {"score": score, "max_score": max_score, "percent": percent,
-            "passed": passed, "answered": answered}
+            "passed": passed, "answered": answered,
+            "pending_marks": pending, "essays": essays,
+            "essays_marked": essays_marked,
+            "awaiting_marking": pending > 0}
+
+
+# ---------------------------------------------------------------------------
+# Marking the essays
+#
+# A multiple-choice paper is finished the moment it is submitted. A paper
+# with essays is not: somebody has to read what was written and award marks
+# against the scheme. Until they have, the paper has no percentage -- see
+# _mark_attempt for why a partial percentage would be worse than none.
+# ---------------------------------------------------------------------------
+
+async def attempts_awaiting_marking(session: AsyncSession, *,
+                                    opening_id=None) -> list[dict]:
+    """Submitted papers with essay marks still to award."""
+    rows = (await session.execute(text("""
+        SELECT t.id, t.application_id, t.bank_id, t.submitted_at,
+               t.score, t.max_score, t.pending_marks,
+               b.title AS bank_title, b.staff_category, b.pass_mark,
+               a.ref AS application_ref, a.full_name,
+               o.id AS opening_id, o.ref AS opening_ref, o.title AS opening_title,
+               (SELECT count(*) FROM test_answers ans
+                 JOIN interview_questions q ON q.id = ans.question_id
+                WHERE ans.attempt_id = t.id AND q.kind = 'essay'
+                  AND ans.marked_at IS NULL
+                  AND coalesce(btrim(ans.answer_text), '') <> ''
+               ) AS essays_to_mark
+          FROM test_attempts t
+          JOIN question_banks b ON b.id = t.bank_id
+          JOIN job_applications a ON a.id = t.application_id
+          JOIN job_openings o ON o.id = a.opening_id
+         WHERE t.submitted_at IS NOT NULL
+           AND t.pending_marks > 0
+           AND (CAST(:o AS uuid) IS NULL OR o.id = CAST(:o AS uuid))
+         ORDER BY t.submitted_at
+    """), {"o": str(opening_id) if opening_id else None})).mappings().all()
+    out = []
+    for r in rows:
+        d = dict(r)
+        for key in ("id", "application_id", "bank_id", "opening_id"):
+            d[key] = str(d[key])
+        for key in ("score", "max_score", "pending_marks", "pass_mark"):
+            d[key] = _num(d[key])
+        d["category_label"] = STAFF_CATEGORIES.get(
+            d["staff_category"], d["staff_category"])
+        out.append(d)
+    return out
+
+
+async def attempt_for_marking(session: AsyncSession, *, attempt_id) -> dict:
+    """One paper laid out for the marker: prompt, scheme, what was written.
+
+    Behind the manager guard. It names `model_answer` and `marking_guide`
+    on purpose and must never be reachable from a candidate route --
+    tests/test_recruitment.py fails the build if it becomes so.
+    """
+    attempt = (await session.execute(text("""
+        SELECT t.id, t.application_id, t.bank_id, t.served_ids,
+               t.submitted_at, t.score, t.max_score, t.percent, t.passed,
+               t.pending_marks,
+               b.title AS bank_title, b.pass_mark, b.staff_category,
+               a.ref AS application_ref, a.full_name,
+               o.ref AS opening_ref, o.title AS opening_title
+          FROM test_attempts t
+          JOIN question_banks b ON b.id = t.bank_id
+          JOIN job_applications a ON a.id = t.application_id
+          JOIN job_openings o ON o.id = a.opening_id
+         WHERE t.id = :i
+    """), {"i": str(attempt_id)})).mappings().first()
+    if not attempt:
+        raise LookupError("No such attempt.")
+    if not attempt["submitted_at"]:
+        raise ValueError(
+            "That paper has not been submitted yet. Marking an answer the "
+            "candidate can still change would mark something that is not "
+            "their final answer.")
+
+    served = [str(x) for x in (attempt["served_ids"] or [])]
+    rows = (await session.execute(text("""
+        SELECT q.id, q.seq, q.kind, q.competency, q.prompt, q.max_marks,
+               q.model_answer, q.marking_guide, q.correct_option, q.options,
+               ans.answer_text, ans.chosen_option, ans.marks, ans.marked_at,
+               ans.marker_note,
+               u.full_name AS marked_by_name
+          FROM interview_questions q
+          LEFT JOIN test_answers ans
+                 ON ans.question_id = q.id AND ans.attempt_id = :t
+          LEFT JOIN users u ON u.id = ans.marked_by
+         WHERE q.id = ANY(string_to_array(:ids, ',')::uuid[])
+    """), {"t": str(attempt_id), "ids": ",".join(served) or "00000000-0000-0000-0000-000000000000"}
+          )).mappings().all()
+
+    by_id = {}
+    for r in rows:
+        d = dict(r)
+        d["id"] = str(d["id"])
+        d["max_marks"] = _num(d["max_marks"])
+        d["marks"] = _num(d["marks"])
+        d["awaiting_mark"] = (
+            d["kind"] == "essay" and d["marked_at"] is None
+            and bool((d["answer_text"] or "").strip()))
+        by_id[d["id"]] = d
+
+    out = dict(attempt)
+    out["id"] = str(out["id"])
+    out["application_id"] = str(out["application_id"])
+    out["bank_id"] = str(out["bank_id"])
+    for key in ("score", "max_score", "percent", "pending_marks",
+                "pass_mark"):
+        out[key] = _num(out[key])
+    out["questions"] = [by_id[i] for i in served if i in by_id]
+    out["essays_to_mark"] = sum(
+        1 for q in out["questions"] if q["awaiting_mark"])
+    out["note"] = (
+        "This paper has no percentage yet: "
+        f"{_num(out['pending_marks'])} marks are still to be awarded. The "
+        "multiple-choice part is already scored. A partial percentage is "
+        "not shown, because it would read as a mark out of a hundred and "
+        "would flow into the ranking as one."
+        if (out["pending_marks"] or 0) > 0 else
+        "Fully marked.")
+    return out
+
+
+async def mark_essay_answer(session: AsyncSession, *, attempt_id,
+                            question_id, marks: float, user,
+                            note: Optional[str] = None,
+                            where: Optional[dict] = None) -> dict:
+    """Award marks for one essay answer, and re-total the paper.
+
+    Refused for anything but an essay: a multiple-choice question has one
+    right key and the server knows it, so a hand-entered mark there would
+    be a way to quietly change a result the machine already decided.
+    """
+    row = (await session.execute(text("""
+        SELECT q.id, q.kind, q.max_marks, ans.answer_text, ans.marked_at,
+               t.submitted_at, t.bank_id, t.application_id,
+               b.pass_mark, t.served_ids
+          FROM interview_questions q
+          JOIN test_attempts t ON t.id = :t
+          JOIN question_banks b ON b.id = t.bank_id
+          LEFT JOIN test_answers ans
+                 ON ans.question_id = q.id AND ans.attempt_id = t.id
+         WHERE q.id = :q
+    """), {"t": str(attempt_id), "q": str(question_id)})).mappings().first()
+    if not row:
+        raise LookupError("No such question on that paper.")
+    if str(question_id) not in [str(x) for x in (row["served_ids"] or [])]:
+        raise LookupError("That question was not part of this candidate's paper.")
+    if row["kind"] != "essay":
+        raise ValueError(
+            "Only an essay answer is marked by hand. A multiple-choice "
+            "question is scored against its correct option, and entering a "
+            "mark here would overwrite that.")
+    if not row["submitted_at"]:
+        raise ValueError(
+            "That paper has not been submitted. Marking an answer the "
+            "candidate can still change would mark a draft.")
+
+    ceiling = _num(row["max_marks"]) or 1.0
+    try:
+        awarded = float(marks)
+    except (TypeError, ValueError):
+        raise ValueError("A mark has to be a number.")
+    if awarded < 0 or awarded > ceiling:
+        raise ValueError(
+            f"This question is worth {ceiling:g} marks. "
+            f"{awarded:g} is not a mark it can carry.")
+
+    await session.execute(text("""
+        INSERT INTO test_answers
+            (attempt_id, question_id, marks, marked_by, marked_at,
+             marker_note)
+        VALUES (:t, :q, :m, :u, now(), :n)
+        ON CONFLICT (attempt_id, question_id)
+        DO UPDATE SET marks = :m, marked_by = :u, marked_at = now(),
+                      marker_note = :n
+    """), {"t": str(attempt_id), "q": str(question_id), "m": awarded,
+           "u": str(user.id) if user else None,
+           "n": (note or "").strip() or None})
+
+    # Re-total. The mark just entered becomes part of the paper, and the
+    # percentage appears only once nothing is left pending.
+    result = await _mark_attempt(
+        session, attempt_id=attempt_id,
+        served=[str(x) for x in (row["served_ids"] or [])],
+        pass_mark=_num(row["pass_mark"]) or 50)
+
+    await log_event(session, event_type="essay_marked", actor=user,
+                    application_id=row["application_id"], where=where,
+                    detail={"attempt_id": str(attempt_id),
+                            "question_id": str(question_id),
+                            "marks": awarded, "out_of": ceiling,
+                            "still_pending": result["pending_marks"]})
+    await session.commit()
+    result["marks"] = awarded
+    result["out_of"] = ceiling
+    result["note"] = (
+        f"{result['pending_marks']:g} marks still to award on this paper; "
+        "no percentage is recorded until they are."
+        if result["pending_marks"] > 0 else
+        "Paper fully marked. The written percentage is now recorded and "
+        "feeds the composite.")
+    return result
 
 
 async def attempt_result(session: AsyncSession, *, attempt_id) -> dict:
@@ -1210,7 +1742,8 @@ async def attempt_result(session: AsyncSession, *, attempt_id) -> dict:
 
     rows = (await session.execute(text(f"""
         SELECT {', '.join('q.' + c.strip() for c in INTERVIEWER_COLUMNS.split(','))},
-               a.chosen_option, a.is_correct, a.marks
+               a.chosen_option, a.is_correct, a.marks,
+               a.answer_text, a.marked_at, a.marker_note
         FROM interview_questions q
         LEFT JOIN test_answers a
                ON a.question_id = q.id AND a.attempt_id = :t

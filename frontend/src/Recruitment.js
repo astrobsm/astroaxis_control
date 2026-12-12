@@ -5,6 +5,7 @@ import {
 import { color, naira, radius, space } from './ui/theme';
 import { authedFetch } from './utils/api';
 import { mergeProfile } from './utils/jobProfile';
+import { MarkingDesk, QuestionWriter } from './RecruitmentPapers';
 
 /**
  * Recruitment and onboarding, from advertising a position to the signature
@@ -37,6 +38,7 @@ const TABS = [
   ['vacancies', 'Vacancies'],
   ['applications', 'Applications'],
   ['papers', 'Tests & questions'],
+  ['marking', 'Marking'],
   ['interview', 'Interview'],
   ['decide', 'Score & decide'],
   ['memos', 'Training memos'],
@@ -178,6 +180,12 @@ export default function Recruitment({ notify }) {
       {tab === 'vacancies' && <Vacancies {...shared} />}
       {tab === 'applications' && <Applications {...shared} />}
       {tab === 'papers' && <Papers {...shared} />}
+      {/* Marking sits between setting the paper and the interview, because
+          that is when the work happens: papers come back before anybody is
+          interviewed, and an unmarked essay holds up the whole score. */}
+      {tab === 'marking' && (
+        <MarkingDesk api={api} act={act} busy={busy} openings={openings} />
+      )}
       {tab === 'interview' && <Interview {...shared} />}
       {tab === 'decide' && <Decide {...shared} />}
       {tab === 'memos' && <Memos {...shared} />}
@@ -1313,6 +1321,7 @@ function Papers({ act, busy, openings }) {
   const [banks, setBanks] = useState(null);
   const [openingId, setOpeningId] = useState('');
   const [viewing, setViewing] = useState(null);
+  const [writing, setWriting] = useState(null);
   const [library, setLibrary] = useState(null);
 
   const load = useCallback(async () => {
@@ -1356,7 +1365,9 @@ function Papers({ act, busy, openings }) {
           code and can be read, reviewed and argued with. Nothing is invented
           per candidate: a question nobody saw before it was asked cannot be
           compared between candidates or defended afterwards. Edit the draft
-          to suit the vacancy, then publish.
+          to suit the vacancy, then publish. <strong>Write questions</strong>
+          adds your own, pasted as markdown: multiple choice with the answer
+          key, and essays with a marking scheme a person marks by hand.
           {library && Array.isArray(library.categories)
             && ` The library covers ${library.categories.length} staff categories.`}
         </Banner>
@@ -1388,6 +1399,10 @@ function Papers({ act, busy, openings }) {
                     const d = await act(() => api(`/banks/${r.id}?answers=true`));
                     if (d) setViewing(d);
                   }}>Review</Btn>
+                  <Btn size="sm" variant="secondary"
+                    onClick={() => setWriting(r)}>
+                    Write questions
+                  </Btn>
                   {r.status === 'draft' && (
                     <Btn size="sm" disabled={busy} onClick={async () => {
                       const out = await act(() => post(`/banks/${r.id}/publish`),
@@ -1411,6 +1426,15 @@ function Papers({ act, busy, openings }) {
       </Card>
 
       {viewing && <BankReview bank={viewing} onClose={() => setViewing(null)} />}
+
+      {writing && (
+        <QuestionWriter
+          bank={writing}
+          api={api}
+          busy={busy}
+          onClose={() => setWriting(null)}
+          onSaved={load} />
+      )}
     </>
   );
 }

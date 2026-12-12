@@ -513,6 +513,7 @@ $backendFiles = @(
     # trigger function; adds no table.
     'backend/alembic/versions/c4023456789e_audit_redaction.py',
     'backend/alembic/versions/c5023456789f_opening_categories.py',
+    'backend/alembic/versions/c6023456789g_essay_answers.py',
     'backend/app/services/calendar.py',
     'backend/app/services/calendar_logs.py',
     'backend/app/services/calendar_rules.py',

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FEE_LINE, Field, Notice, Pill, PrimaryButton, PublicShell, SecondaryButton,
   publicGet, publicPost,
@@ -107,19 +107,21 @@ export default function CandidatePage({ token }) {
         base={base}
         busy={busy}
         error={error}
-        onSave={async (questionId, option) => {
+        onSave={async (questionId, patch) => {
           setSaving(questionId);
           try {
             await publicPost(`${base}/test/${paper.attempt_id}/answer`,
-              { question_id: questionId, chosen_option: option });
+              { question_id: questionId, ...patch });
             setPaper((p) => ({
               ...p,
               questions: p.questions.map((q) => (
-                q.id === questionId ? { ...q, chosen_option: option } : q)),
+                q.id === questionId ? { ...q, ...patch } : q)),
             }));
             setError('');
+            return true;
           } catch (e) {
             setError(`${e.message} That answer was not saved -- try again.`);
+            return false;
           } finally {
             setSaving(null);
           }
@@ -299,8 +301,14 @@ export default function CandidatePage({ token }) {
 }
 
 function TestPaper({ paper, busy, error, onSave, saving, onSubmit, onLeave }) {
-  const answered = (paper.questions || []).filter((q) => q.chosen_option).length;
-  const total = (paper.questions || []).length;
+  // A question is answered if a box was ticked OR something was written.
+  // Counting only ticks would have told a candidate who wrote three essays
+  // that they had answered nothing.
+  const questions = paper.questions || [];
+  const answered = questions.filter(
+    (q) => q.chosen_option || (q.answer_text || '').trim()).length;
+  const total = questions.length;
+  const essays = questions.filter((q) => q.kind === 'essay').length;
   const [confirming, setConfirming] = useState(false);
 
   return (
@@ -318,6 +326,15 @@ function TestPaper({ paper, busy, error, onSave, saving, onSubmit, onLeave }) {
           connection without losing the paper.
         </Notice>
       )}
+      {essays > 0 && (
+        <Notice tone="info">
+          {essays} of these {total} question{total === 1 ? '' : 's'} ask you
+          to write an answer in your own words. Those are worth more marks
+          than the tick-box questions, and they are read by a person rather
+          than scored by the computer. What you type is saved a moment after
+          you stop typing &mdash; you will see it say so.
+        </Notice>
+      )}
 
       {(paper.questions || []).map((q, index) => (
         <div key={q.id} style={{
@@ -327,11 +344,15 @@ function TestPaper({ paper, busy, error, onSave, saving, onSubmit, onLeave }) {
           <div style={{ fontSize: 12, color: '#64748B', fontWeight: 700 }}>
             Question {index + 1}
             {q.competency ? ` · ${q.competency}` : ''}
+            {q.max_marks ? ` · ${q.max_marks} mark${q.max_marks === 1 ? '' : 's'}` : ''}
+            {q.kind === 'essay' ? ' · written answer' : ''}
           </div>
           <div style={{ fontSize: 15, color: '#0F172A', margin: '6px 0 10px', lineHeight: 1.5 }}>
             {q.prompt}
           </div>
-          {(q.options || []).map((opt) => {
+          {q.kind === 'essay' ? (
+            <EssayAnswer q={q} saving={saving === q.id} onSave={onSave} />
+          ) : (q.options || []).map((opt) => {
             const chosen = q.chosen_option === opt.key;
             return (
               <label key={opt.key} style={{
@@ -346,7 +367,7 @@ function TestPaper({ paper, busy, error, onSave, saving, onSubmit, onLeave }) {
                   name={q.id}
                   checked={chosen}
                   disabled={saving === q.id}
-                  onChange={() => onSave(q.id, opt.key)}
+                  onChange={() => onSave(q.id, { chosen_option: opt.key })}
                   style={{ marginTop: 3 }} />
                 <span>
                   <strong style={{ marginRight: 6 }}>{(opt.key || '').toUpperCase()}.</strong>
@@ -392,6 +413,85 @@ function TestPaper({ paper, busy, error, onSave, saving, onSubmit, onLeave }) {
         </div>
       )}
     </PublicShell>
+  );
+}
+
+/**
+ * A box to write an answer in, saved shortly after typing stops.
+ *
+ * WHY IT SAVES ON A DELAY RATHER THAN ON EVERY KEYSTROKE
+ * A request per character on Enugu mobile data is a request per character
+ * that can fail. A pause is the natural unit: somebody who has stopped
+ * typing has finished a thought, and that is the thing worth not losing.
+ *
+ * WHY IT KEEPS ITS OWN COPY OF THE TEXT
+ * The textarea has to stay responsive while a save is in flight. Driving
+ * it from the saved value would make the cursor jump back whenever a save
+ * landed mid-sentence.
+ */
+function EssayAnswer({ q, saving, onSave }) {
+  const [value, setValue] = useState(q.answer_text || '');
+  const [state, setState] = useState('saved');
+  const timer = useRef(null);
+  const latest = useRef(value);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  const change = (text) => {
+    setValue(text);
+    latest.current = text;
+    setState('typing');
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(async () => {
+      setState('saving');
+      // onSave reports rather than throws: the radio path does not await
+      // it, and a rejected promise nobody caught would be an unhandled
+      // rejection in the middle of somebody's exam.
+      const ok = await onSave(q.id, { answer_text: latest.current });
+      // The page banner carries the reason. This line says the words are
+      // still only on this device, which is what the candidate needs to
+      // know before they close the tab.
+      setState(ok ? 'saved' : 'failed');
+    }, 1200);
+  };
+
+  const words = value.trim() ? value.trim().split(/\s+/).length : 0;
+
+  return (
+    <div>
+      <textarea
+        value={value}
+        onChange={(e) => change(e.target.value)}
+        disabled={saving && state !== 'typing'}
+        maxLength={20000}
+        placeholder="Write your answer here, in your own words."
+        style={{
+          width: '100%', boxSizing: 'border-box', minHeight: 160,
+          padding: '11px 13px', border: '1px solid #CBD5E1',
+          borderRadius: 8, fontSize: 14.5, fontFamily: 'inherit',
+          lineHeight: 1.6, resize: 'vertical', background: '#fff',
+          color: '#0F172A',
+        }} />
+      <div style={{
+        display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap',
+        fontSize: 12.5, marginTop: 5,
+        color: state === 'failed' ? '#B91C1C' : '#64748B',
+      }}>
+        <span>{words} word{words === 1 ? '' : 's'}</span>
+        <span>
+          {state === 'typing' && 'Not saved yet...'}
+          {state === 'saving' && 'Saving...'}
+          {state === 'saved' && (value.trim()
+            ? 'Saved. You may close this and come back.'
+            : 'Nothing written yet.')}
+          {state === 'failed' && (
+            'NOT SAVED. Your answer is only on this device. Check your '
+            + 'connection and type a character to try again.')}
+        </span>
+      </div>
+    </div>
   );
 }
 

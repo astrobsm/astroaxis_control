@@ -160,6 +160,11 @@ class ApplicationIn(BaseModel):
 class AnswerIn(BaseModel):
     question_id: UUID
     chosen_option: Optional[str] = Field(None, max_length=8)
+    # What was typed for an essay. The limit is generous on purpose: a
+    # candidate who writes a careful page should not lose it to a cap, and
+    # the service refuses anything past 20,000 characters with a message
+    # saying so rather than silently truncating their work.
+    answer_text: Optional[str] = Field(None, max_length=20000)
 
 
 class RespondIn(BaseModel):
@@ -288,7 +293,8 @@ async def save_answer(token: str, attempt_id: UUID, body: AnswerIn,
         return _safe(await hiring.save_answer(
             session, token=token, attempt_id=attempt_id,
             question_id=body.question_id,
-            chosen_option=body.chosen_option, where=_where(request)))
+            chosen_option=body.chosen_option,
+            answer_text=body.answer_text, where=_where(request)))
     except Exception as exc:
         raise _bad(exc)
 
