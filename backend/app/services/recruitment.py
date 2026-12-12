@@ -65,7 +65,7 @@ STAFF_CATEGORIES = {
     "accountant": "Accountant",
     "nurse_clinical": "Nurse / clinical support",
     "admin_officer": "Administrative officer",
-    "support_services": "Support services (cleaning, security)",
+    "support_services": "Cleaners and security",
     "it_officer": "IT officer",
     "intern_nysc": "Intern / NYSC",
 }
@@ -78,9 +78,9 @@ def default_job_title(category: str) -> str:
     """The job title to advertise when nobody typed one.
 
     The STAFF_CATEGORIES label is written to be unambiguous in a dropdown
-    -- "House keeper (factory housekeeping)", "Support services (cleaning,
-    security)" -- which is exactly wrong on a public advert, where it reads
-    as though the company could not decide what the post is called. The
+    -- "House keeper (factory housekeeping)", "Nurse / clinical support"
+    -- which is exactly wrong on a public advert, where it reads as though
+    the company could not decide what the post is called. The
     job profile carries a real title, so use that and keep the label for
     the dropdown it was written for.
     """

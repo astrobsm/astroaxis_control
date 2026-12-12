@@ -676,7 +676,7 @@ PROFILES: dict[str, dict[str, Any]] = {
     },
 
     "support_services": {
-        "title": "Support Services Officer (Cleaning / Security)",
+        "title": "Cleaners and Security",
         "department": "Support Services",
         "reports_to": "Administration Officer",
         "employment_type": "full_time",

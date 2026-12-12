@@ -1078,9 +1078,9 @@ async def test_a_blank_job_title_becomes_the_standard_title(db):
 
     The default is the JOB PROFILE's title, not the dropdown label. The
     labels are written to be unambiguous in a list -- "House keeper
-    (factory housekeeping)", "Support services (cleaning, security)" --
-    and a public advert headed with one reads as though the company could
-    not decide what the post is called. The title goes in the message that
+    (factory housekeeping)", "Nurse / clinical support" -- and a public
+    advert headed with one reads as though the company could not decide
+    what the post is called. The title goes in the message that
     is pasted into WhatsApp groups, so it has to be the name of a job.
     """
     user = await _user(db)
@@ -1099,8 +1099,7 @@ async def test_a_blank_job_title_becomes_the_standard_title(db):
 async def test_the_standard_title_is_a_job_name_not_a_dropdown_label(db):
     """The case that prompted the change, pinned so it cannot come back."""
     assert svc.default_job_title("house_keeper") == "House Keeper"
-    assert svc.default_job_title("support_services").startswith(
-        "Support Services")
+    assert svc.default_job_title("support_services") == "Cleaners and Security"
     # Every category must produce something a person would put on an
     # advert: never empty, never the parenthetical form.
     for key in svc.STAFF_CATEGORIES:
