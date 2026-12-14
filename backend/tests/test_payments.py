@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS customers (
     customer_code VARCHAR(32) UNIQUE NOT NULL,
     name VARCHAR(255) NOT NULL, email VARCHAR(255)
 );
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_into_id UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_reason TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_of JSONB;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_by UUID;
 CREATE TABLE sales_orders (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     order_number VARCHAR(64) UNIQUE NOT NULL,

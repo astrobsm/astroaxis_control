@@ -94,6 +94,9 @@ async def engine():
         c.commit()
         _apply(c, "m2345678901l_general_ledger.py")
         _apply(c, "o4567890123n_payroll.py")
+        # Adds the period columns on payslips and the one-payment-per-
+        # person-per-period index.
+        _apply(c, "l2023456789k_payroll_automation.py")
         c.commit()
     seng.dispose()
     eng = create_async_engine(TEST_DB, future=True)
@@ -409,7 +412,14 @@ async def test_run_totals_match_the_payslips(session):
 
 @pytest.mark.asyncio
 async def test_duplicate_run_for_period_refused(session):
-    """Paying a month twice is not recoverable by a code fix."""
+    """Paying a month twice is not recoverable by a code fix.
+
+    The guard used to be on the RUN -- any second run for a period was
+    refused outright. It is now on the PERSON, so a run covering some of the
+    staff no longer locks the rest out of that month. With every member of
+    staff already paid there is nobody left to pay, and the run is still
+    refused; the message names who, rather than just saying a run exists.
+    """
     await confirm_rates(session)
     await make_staff(session, basic="400000")
     await create_payroll_run(
@@ -420,7 +430,8 @@ async def test_duplicate_run_for_period_refused(session):
         await create_payroll_run(
             session, period_start=date(2026, 7, 1),
             period_end=date(2026, 7, 31))
-    assert "already exists" in exc.value.detail
+    assert exc.value.status_code == 409
+    assert "already been paid" in exc.value.detail
 
 
 @pytest.mark.asyncio

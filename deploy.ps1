@@ -286,6 +286,10 @@ $backendFiles = @(
     # stores nothing.
     'backend/app/services/customer_timeline.py',
     'backend/app/api/customer_timeline.py',
+    # Receivables now span two books: invoices raised here and debts
+    # carried over from before the ERP. Both of these read the total.
+    'backend/app/api/financial.py',
+    'backend/app/api/payment_tracking.py',
 
     'backend/alembic/versions/v1023456789u_payments.py',
 
@@ -348,6 +352,207 @@ $backendFiles = @(
     'backend/app/services/consumption_analytics.py',
     'backend/app/services/consumption_reports.py',
     'backend/app/api/consumption_analytics.py',
+
+    # A return settles against what the customer owes; it is not a refund.
+    'backend/alembic/versions/j2023456789i_return_settlement.py',
+    'backend/app/services/returns_settlement.py',
+    'backend/app/api/returns_settlement.py',
+
+    # Batch, made-on and expiry travel to the invoice and are read back off
+    # the cartons before goods leave.
+    'backend/alembic/versions/k2023456789j_batch_traceability.py',
+    'backend/app/services/receivables.py',
+
+    # Salaried staff, the January rise, one payment per person per month,
+    # and leaving the company as a recorded event.
+    'backend/alembic/versions/l2023456789k_payroll_automation.py',
+    'backend/alembic/versions/m2023456789l_staff_offboarding.py',
+    'backend/app/services/payroll.py',
+    'backend/app/services/payroll_run.py',
+    'backend/app/api/payroll.py',
+    'backend/app/services/staff_offboarding.py',
+    'backend/app/api/staff_offboarding.py',
+
+    # VAT treatment: zero-rated medical products, and the input VAT that
+    # makes recoverable.
+    'backend/alembic/versions/n2023456789m_vat_treatment.py',
+    'backend/app/services/vat.py',
+    'backend/app/api/vat.py',
+
+    # What the quality system must hold, against what it holds.
+    'backend/alembic/versions/o2023456789n_qms_requirements.py',
+    'backend/app/services/qms_catalogue.py',
+    'backend/app/services/qms.py',
+    'backend/app/api/qms.py',
+    # Clinical product information for the field.
+    'backend/alembic/versions/p2023456789o_clinical_dossiers.py',
+    'backend/app/services/clinical_content.py',
+    'backend/app/services/clinical.py',
+    'backend/app/api/clinical.py',
+    # A receipt follows a recorded payment; it never stands in for one.
+    'backend/alembic/versions/q2023456789p_receipt_payments.py',
+    'backend/app/services/payment_reconciliation.py',
+    # Who registered a customer, and who raised an order. Both were
+    # authenticated all along and neither was written down.
+    'backend/alembic/versions/r2023456789q_customer_created_by.py',
+    # (backend/app/api/sales.py already listed above)
+    # Who did it, where they were, and when -- for every write in the
+    # app. The trigger lives in the migration; the middleware stamps
+    # the actor onto the connection the write will run on.
+    'backend/alembic/versions/s2023456789r_audit_trail.py',
+    'backend/app/services/audit.py',
+    'backend/app/middleware_audit.py',
+    'backend/app/api/audit.py',
+    # A merged customer must not come back on any list, or be pickable
+    # for a new order through the public portal.
+    'backend/app/api/public_orders.py',
+    # Look for a duplicate at the moment of entry, and ask how much was
+    # paid before marking an order paid.
+    'backend/alembic/versions/t2023456789s_duplicate_ack.py',
+    # The recorder's identity, not just the name they had that day.
+    'backend/alembic/versions/u2023456789t_recorder_identity.py',
+    # Order -> assembled -> handed over (two staff codes) ->
+    # delivered (the customer's own QR or PIN). Who, when and where
+    # on every step.
+    'backend/alembic/versions/v2023456789u_dispatch_chain.py',
+    'backend/app/services/fulfilment.py',
+    'backend/app/api/fulfilment.py',
+
+    # Tasks the admin hands out, requests staff send up, and the
+    # append-only log of what was said and shown about each.
+    'backend/alembic/versions/w2023456789v_tasks_and_requests.py',
+    'backend/app/services/work.py',
+    'backend/app/api/work.py',
+    'backend/alembic/versions/x2023456789w_work_geo_and_performance.py',
+
+    # The six digits a member of staff uses to authorise a
+    # transaction. The staff code says who; this says they agree.
+    'backend/alembic/versions/y2023456789x_transaction_pin.py',
+    'backend/app/services/transaction_pin.py',
+    'backend/app/services/sealed.py',
+
+    # The customer's delivery code, minted when the order is created
+    # and readable only by the admin and the order's creator.
+    'backend/alembic/versions/z2023456789y_customer_code_at_order.py',
+    'backend/app/services/customer_merge.py',
+    'backend/app/schemas.py',
+    'backend/app/db.py',
+    'backend/app/api/payment_reconciliation.py',
+    'backend/app/services/qms_drafts_qa.py',
+    'backend/app/services/qms_drafts_qa_b.py',
+    'backend/app/services/qms_validate.py',
+
+    # Staff ID cards. The recruitment migration is the ID-card
+    # migration's down_revision, so it must travel too or `alembic
+    # upgrade head` cannot resolve the chain. It only creates tables --
+    # no route or service on the droplet reads them yet.
+    'backend/alembic/versions/a7023456789z_recruitment.py',
+    'backend/alembic/versions/b1023456789a_staff_id_cards.py',
+    'backend/app/services/idcards.py',
+    'backend/app/services/idcard_pdf.py',
+    'backend/app/api/idcards.py',
+    # The public verify page's only endpoint. The token in the URL IS the
+    # credential; this router must never gain an admin route.
+    'backend/app/api/verify_staff.py',
+    # Drawn onto every card by reportlab. JPEG on purpose -- reportlab
+    # embeds JPEG with no imaging library, so the image needs no Pillow.
+    'backend/app/static/idcard-logo.jpg',
+    'backend/app/static/idcard-signature.jpg',
+
+    # Recruitment and onboarding. The migration itself already ran on the
+    # droplet (it travelled as the ID-card migration's down_revision), so
+    # these are the services and routers that were missing -- without them
+    # main.py imports app.api.recruitment, finds nothing, and the startup
+    # guard refuses to start the application at all.
+    'backend/app/services/recruitment.py',
+    # The draft job profiles that fill the "Advertise a position" form.
+    # api/recruitment.py imports this at module level, so leaving it out of
+    # this list does not ship a form with nothing in it -- it stops the
+    # backend importing at all, and the startup guard refuses to start.
+    'backend/app/services/job_profiles.py',
+    'backend/app/services/hiring.py',
+    # The written question library. No language model is involved: a bank
+    # is selected and shuffled from these, so this file IS the question
+    # paper and must travel with the code that serves it.
+    'backend/app/services/hiring_questions.py',
+    'backend/app/services/handbook.py',
+    # Offer letters: reading the policy, signing, and the hand-signed scan.
+    # api/recruitment.py and api/recruit_public.py both import this at
+    # module level, so a missing entry here does not ship a module without
+    # the offer screens -- it stops the backend importing at all.
+    'backend/app/services/offers.py',
+    # The 18 handbook sections and the 43 exam questions. HB-18 lists the
+    # figures management must still decide, and the handbook stays a draft
+    # until a named person activates it -- deploying this does not publish
+    # a staff handbook.
+    'backend/app/services/handbook_content.py',
+    'backend/app/api/recruitment.py',
+    # Apply, sit a test, read an outcome, sign the handbook. Token in the
+    # URL is the credential, exactly like verify_staff above; this router
+    # must never gain a route that lists or scores anybody.
+    'backend/app/api/recruit_public.py',
+
+    # Company calendar. Stage 1 was the tables and the idempotent import;
+    # stage 2 added the router, so main.py imports it and the startup guard
+    # checks that it registers routes; stage 3 adds the outcome logs, the
+    # action items and the attention list. app/api/calendar.py shadows
+    # nothing: `import calendar` elsewhere in app/ still reaches the
+    # standard library, because Python 3 has no implicit relative imports.
+    #
+    # c2023456789c has to be applied for stage 3 to work at all: it is what
+    # makes one submitted log per event a database rule rather than a hope,
+    # and without it a double submit writes two records.
+    'backend/alembic/versions/c1023456789b_company_calendar.py',
+    'backend/alembic/versions/c2023456789c_calendar_logging.py',
+    #
+    # Stage 5a: the rules a year can be generated FROM. c3023456789d adds
+    # the template columns and the placements table; calendar_rules.py is
+    # the recurrence vocabulary and calendar_templates.py derives the 48
+    # rules from the 2027 seed. Nothing serves these yet -- there is no
+    # API module and no generator -- so they travel ahead of the screen
+    # that will use them, and the migration must be applied before
+    # anything reads calendar_template_placements.
+    'backend/alembic/versions/c3023456789d_calendar_template_rules.py',
+    # Stops the audit trail redacting module_key, pass_mark, passed and
+    # twenty-two other columns that hold no credential. Replaces the
+    # trigger function; adds no table.
+    'backend/alembic/versions/c4023456789e_audit_redaction.py',
+    'backend/alembic/versions/c5023456789f_opening_categories.py',
+    'backend/alembic/versions/c6023456789g_essay_answers.py',
+    # offer_acceptances and offer_policy_reads, plus the append-only
+    # trigger on the first. Nothing is backfilled: no offer in the database
+    # has ever been signed through this route.
+    'backend/alembic/versions/c7023456789h_offer_acceptance.py',
+    'backend/app/services/calendar.py',
+    'backend/app/services/calendar_logs.py',
+    'backend/app/services/calendar_rules.py',
+    'backend/app/services/calendar_templates.py',
+    #
+    # Stage 5b: the holiday engine. No migration -- stage 1 already created
+    # calendar_years, calendar_holidays and calendar_blackouts, and this
+    # fills them rather than extending them. calendar.py changes with it:
+    # the two upserts now take a source and a blocks_major, so a re-import
+    # of the 2027 seed corrects the Ramadan row that claimed no major event
+    # could be scheduled for five weeks. Deploy the pair together.
+    'backend/app/services/calendar_holidays.py',
+    #
+    # Stage 5c: the generator. calendar_conflicts.py is the eight rules that
+    # decide whether a year may be published; calendar_generate.py puts 5a,
+    # 5b and the rules together and produces a draft year. No migration.
+    # calendar_templates.py changes with them: its is_major came from the
+    # CADENCE and had to come from the title, or a generated year would
+    # protect the board packs and leave the stock counts exposed.
+    'backend/app/services/calendar_conflicts.py',
+    'backend/app/services/calendar_generate.py',
+    'backend/app/api/calendar.py',
+    # The 2027 calendar itself. import_seed() reads these off disk, so a
+    # deploy that leaves them behind means the calendar cannot be loaded --
+    # and a test asserts they are present for exactly that reason. The .ics
+    # is served as a download and never imported from.
+    'backend/app/data/calendar/bonnesante_2027_calendar.json',
+    'backend/app/data/calendar/bonnesante_2027_events.csv',
+    'backend/app/data/calendar/bonnesante_2027_holidays.csv',
+    'backend/app/data/calendar/bonnesante_2027.ics',
 
     'backend/requirements.txt'
 )
@@ -436,13 +641,63 @@ if (-not $BackendOnly -and -not $SkipBuild) {
 # 4. Upload backend
 # ---------------------------------------------------------------------------
 Step 4 "Uploading backend files..."
+# ONE CONNECTION, NOT ONE PER FILE.
+# This used to scp each file separately -- around 180 SSH handshakes into a
+# 1 GB droplet. It failed mid-run with "Connection closed" and left the
+# backend half-updated: some files new, some old, migrations not yet run.
+# A half-deployed app is worse than one that did not deploy, so the files
+# now go up as a single tarball and are unpacked in one step.
+# The explicit $backendFiles list is still the source of truth -- nothing
+# is swept up that is not named there.
+$missing = @()
 foreach ($rel in $backendFiles) {
-    $localPath = Join-Path $root ($rel -replace '/', '\')
-    if (-not (Test-Path $localPath)) { Fail "missing locally: $rel"; exit 1 }
-    scp @sshOpts -q $localPath "${target}:$remote/$rel"
-    if ($LASTEXITCODE -ne 0) { Fail "upload failed: $rel"; exit 1 }
-    Ok $rel
+    if (-not (Test-Path (Join-Path $root $rel))) { $missing += $rel }
 }
+if ($missing.Count -gt 0) {
+    Fail ("missing locally: " + ($missing -join ', '))
+    exit 1
+}
+
+$payload = Join-Path $stage 'backend-files'
+if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
+New-Item -ItemType Directory -Path $payload -Force | Out-Null
+foreach ($rel in $backendFiles) {
+    $dst = Join-Path $payload $rel
+    $dstDir = Split-Path $dst -Parent
+    if (-not (Test-Path $dstDir)) {
+        New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+    }
+    Copy-Item (Join-Path $root $rel) $dst -Force
+}
+
+$btar = Join-Path $stage 'backend-files.tar.gz'
+if (Test-Path $btar) { Remove-Item $btar -Force }
+Push-Location $payload
+tar -czf $btar .
+Pop-Location
+if (-not (Test-Path $btar)) { Fail "could not package backend files"; exit 1 }
+Ok ("{0} files, {1} KB" -f $backendFiles.Count, [math]::Round((Get-Item $btar).Length / 1KB, 1))
+
+scp @sshOpts -q $btar "${target}:/root/backend-files.tar.gz"
+if ($LASTEXITCODE -ne 0) { Fail "backend upload failed"; exit 1 }
+
+# Verified before anything restarts, so a torn transfer is caught by tar
+# rather than by the app failing to import halfway through a migration.
+$unpack = @'
+set -e
+cd /root/astroaxis_control
+tar -tzf /root/backend-files.tar.gz >/dev/null
+tar -xzf /root/backend-files.tar.gz -C /root/astroaxis_control
+rm -f /root/backend-files.tar.gz
+echo "unpacked"
+'@
+$up = Join-Path $stage 'unpack.sh'
+WriteRemoteScript $unpack $up
+scp @sshOpts -q $up "${target}:/root/deploy-unpack.sh"
+if ($LASTEXITCODE -ne 0) { Fail "could not send unpack script"; exit 1 }
+ssh @sshRun $target 'bash /root/deploy-unpack.sh; rm -f /root/deploy-unpack.sh'
+if ($LASTEXITCODE -ne 0) { Fail "backend unpack failed"; exit 1 }
+Ok "backend files in place"
 
 # ---------------------------------------------------------------------------
 # 5. Upload frontend
@@ -479,6 +734,21 @@ compose() { if command -v docker-compose >/dev/null 2>&1; then docker-compose "`
 
 probe() { curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1:8004/api/health || echo 000; }
 
+# The app bootstraps a number of schemas before it serves, and on this droplet
+# (one core, 961MB) that takes well over a minute. Probing once after a fixed
+# sleep reported a perfectly healthy deploy as a failure twice -- which is
+# worse than useless, because a REAL failure looks identical and gets waved
+# away. So wait for readiness rather than guessing how long it takes.
+wait_ready() {
+  i=0; c=000
+  while [ `$i -lt `$1 ]; do
+    c=`$(probe)
+    [ "`$c" = "200" ] && { echo "`$c"; return 0; }
+    i=`$((i+1)); sleep 3
+  done
+  echo "`$c"
+}
+
 if [ "$doFrontend" = "true" ]; then
   ts=`$(date +%Y%m%d_%H%M%S)
   if [ -d frontend/build ]; then mv frontend/build "frontend/build.backup.`$ts"; fi
@@ -495,10 +765,14 @@ compose exec -T backend alembic upgrade head 2>&1 | grep -Ev '^INFO' || true
 compose exec -T backend alembic current 2>&1 | tail -1
 
 echo "--- restart ---"
-compose restart backend
-sleep 12
-code=`$(probe)
-echo "after restart: HTTP `$code"
+# stderr folded into stdout ON THE DROPLET. docker-compose announces
+# "Restarting astroaxis_backend ..." on stderr, and Windows PowerShell 5.1
+# turns a native command's stderr into an error record -- which reported
+# this deploy as FAILED twice while every migration and the restart had in
+# fact succeeded. A deploy that cries wolf is a deploy nobody reads.
+compose restart backend 2>&1
+code=`$(wait_ready 40)
+echo "after restart: HTTP `$code (waited up to 120s)"
 
 # docker-compose 1.29.2 cannot RECREATE a container against a modern engine
 # (KeyError 'ContainerConfig'), and a plain restart can leave the published
@@ -507,11 +781,10 @@ echo "after restart: HTTP `$code"
 # container to migrate volumes from.
 if [ "`$code" != "200" ]; then
   echo "not reachable on the host -- recreating the container"
-  compose rm -sf backend
-  compose up -d backend
-  sleep 18
-  code=`$(probe)
-  echo "after recreate: HTTP `$code"
+  compose rm -sf backend 2>&1
+  compose up -d backend 2>&1
+  code=`$(wait_ready 60)
+  echo "after recreate: HTTP `$code (waited up to 180s)"
 fi
 
 if [ "`$code" != "200" ]; then
@@ -579,297 +852,70 @@ Write-Host @"
 
 Hard-refresh the browser (Ctrl+F5) -- the PWA service worker caches the old
 bundle otherwise.
+"@ -ForegroundColor Gray
 
-New in this deploy:
-  * Distributor foundation, phases 1-2. A distributor is a CUSTOMER plus a
-    WAREHOUSE plus a profile -- approving one creates both automatically, so
-    invoices, payments, AR and stock transfers run through the EXISTING
-    accounting and inventory engines. There is no second ledger and no second
-    stock balance to reconcile.
-  * Territories, with Nigeria's 36 states and the FCT seeded. Targets are
-    superseded rather than edited, so a past month keeps the figure it was
-    measured against; assignments are closed rather than rewritten, so
-    historical sales stay attached to whoever made them; and exclusivity is a
-    partial unique index rather than an application check.
-  * Duplicate detection across BOTH distributors and existing customers, through
-    renaming, punctuation and phone formatting. Candidates are reported for a
-    person to judge; nothing is ever merged automatically.
-  * New sidebar group "Distribution Network".
-  * Migration x3456789012w. sales_orders, customers and warehouses each gain
-    nullable columns with defaults -- no backfill, and every existing row
-    behaves exactly as before. Regression tests cover that.
-  * Distributor compliance, phase 3. Facility assessment against a 25-item
-    checklist, corrective actions, and agreements with signatures.
+# WHAT CHANGED: READ FROM GIT, NOT TYPED HERE
+# -------------------------------------------
+# This used to be ~290 lines of hand-written release notes. They were
+# accurate the week they were written and then quietly rotted: by 11 Dec 2026
+# every deploy was still announcing the distributor phases 1-12 and said
+# nothing about the modules shipped after them. Worse, the notes had begun
+# contradicting themselves -- one bullet said all 774 LGAs were seeded while
+# the closing paragraph told the reader to go and import them. The database
+# has 774. That paragraph would have sent somebody to re-import over live
+# data on the strength of the deploy output.
+#
+# A fixed string cannot describe a particular deploy, so it no longer tries.
+# The log is read from the repository, which cannot drift from what is in it.
+Write-Host "What changed (most recent commits):" -ForegroundColor Gray
+$log = & git -C $root log --oneline --no-decorate -8 2>$null
+if ($LASTEXITCODE -eq 0 -and $log) {
+    $log | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+} else {
+    Write-Host "  (git log unavailable here)" -ForegroundColor DarkGray
+}
+# Most of this droplet's backend was uploaded and never committed, so the log
+# above routinely does NOT describe what was just deployed. Saying so is the
+# difference between a useful log and a misleading one.
+$dirty = @(& git -C $root status --porcelain 2>$null)
+if ($LASTEXITCODE -eq 0 -and $dirty.Count -gt 0) {
+    Write-Host ("  NOTE: {0} file(s) in the working tree are not committed." -f $dirty.Count) -ForegroundColor Yellow
+    Write-Host "  The droplet has them now; git does not. The commits above do" -ForegroundColor Yellow
+    Write-Host "  not describe what was just deployed." -ForegroundColor Yellow
+}
 
-    TWO THINGS TO KNOW BEFORE ANYONE USES IT:
+# STANDING CAUTIONS
+# -----------------
+# Not a changelog. These are properties of the system that are true right
+# now, cost money or trust if forgotten, and are visible on no screen. Each
+# was checked against production on 11 Dec 2026. Delete an entry when it
+# stops being true; do not add one here just because a feature shipped.
+Write-Host @"
 
-    1. All 25 checklist items ship as COMPANY POLICY, not law. The migration
-       does not know which Nigerian regulations apply to your premises, and
-       putting a false legal claim in front of a distributor in Bonnesante's
-       name would be worse than saying nothing. To mark an item regulatory you
-       must name the authority that imposes it -- the database refuses a
-       regulatory claim without one. Have someone who knows the regulations
-       review the checklist and set those.
+Standing cautions -- true between deploys, not a list of what is new:
 
-    2. The app does NOT write your contracts. Paste in the agreement your legal
-       adviser has approved. The app freezes the text at issue, hashes it, and
-       ties each signature to the exact words signed -- it does not supply the
-       terms, and nothing in it is legal advice.
+  * EVERY SHAREABLE LINK IS A PASSWORD. Distributor ordering, job adverts, a
+    candidate's own page, an onboarding pack, a delivery code, a meeting
+    guest link: the token in the URL IS the credential. Each is shown ONCE
+    when it is made and only its fingerprint is stored, so none can be
+    recovered. Reissuing mints a new one and kills the old one, even if
+    somebody is already holding it.
 
-    A critical or legal failure makes an assessment FAIL whatever the
-    percentage says. Submitted assessments and signatures cannot be edited.
-  * Migration y4567890123x -- seven new tables, no existing table touched.
-  * Territory applications, phase 4. A territory is now normally granted by
-    DECIDING AN APPLICATION rather than by a direct assign: the application
-    records who asked, what the reviewer was shown, and what the conflicts were
-    at the moment of the decision.
+  * THE STAFF HANDBOOK IS NOT LIVE. Nothing is seeded in production. Loading
+    it creates 18 DRAFTS, and a named person must activate them before
+    anything reaches an employee. HB-18 lists every figure management has
+    still to decide, and no lawyer has read the text.
 
-    THE CHANGE THAT MATTERS: exclusivity is now enforced per LGA, not per
-    territory. Two exclusive territories can cover the same LGA -- "Lagos
-    Mainland" and "Ikeja Corridor" both include Ikeja. Each satisfied the old
-    per-territory check. Together they promised the same ground to two
-    distributors, in writing, and nobody found out until both were selling
-    there. The database now refuses that, by every route in, and names the LGA
-    and the incumbent when it does.
+  * STOCK THAT MOVED BEFORE BATCH TRACKING CANNOT BE TRACED. None of the 909
+    historical stock movements carries a batch, and nothing invented one --
+    that would be fabricating a traceability record. The screens report
+    traceable and untraceable as two quantities, never as a percentage.
 
-    Terminating a distributor now RELEASES its territories. Previously a
-    terminated distributor kept holding ground forever -- its live assignment
-    satisfied the exclusivity index, so the territory could never be granted to
-    anyone else and nothing on screen said why.
-  * Migration z5678901234y -- columns added to distributor_applications, which
-    nothing was using; no existing data is touched.
-  * Distributor ordering portal, phase 5. Issue a distributor a shareable link
-    (dossier -> Ordering) and they order at /order/<token> with no login. They
-    see no prices -- only the total, once they have chosen everything -- and
-    what they place is an ORDINARY SALES ORDER, so it shows up in sales
-    reporting, receivables and despatch like any other. No second order book.
+  * THE COMPLIANCE CHECKLIST IS COMPANY POLICY, NOT LAW. To mark an item
+    regulatory you must name the authority imposing it; the database refuses
+    a regulatory claim without one. The app does not write your contracts
+    either -- paste in text your legal adviser has approved.
 
-    TREAT THE LINK AS A PASSWORD. Anyone holding it can order on that
-    distributor's account. It is shown ONCE on creation and cannot be
-    retrieved -- only its hash is stored, so nothing can recover it. It always
-    expires, it can be revoked immediately and permanently, and every use,
-    every miss and every order is logged against it.
-
-    BE AWARE: a basket total lets a determined person work out unit prices by
-    quoting one item at a time and taking the difference. That is inherent in
-    showing a total at all. What the design does prevent is the price list
-    being lifted, screenshotted or forwarded in one go.
-  * Migration a6789012345z -- two new tables plus one nullable column on
-    sales_orders. No existing data is touched.
-  * Batch traceability, quarantine and recall, phase 6. New sidebar entry
-    "Batches & Recall" under Distribution Network.
-
-    A quarantined, recalled, withdrawn or expired batch CANNOT be despatched.
-    Both the service and a database trigger refuse it, so no code path -- not
-    even a raw INSERT -- can let affected goods leave. Stock can still be
-    returned IN, or a recall could never be collected.
-
-    A recall produces two lists: what is still on a shelf (stop it) and who was
-    already sent it (chase them). Recall is permanent -- a recalled batch can
-    never go back on sale.
-
-    READ THE TRACEABILITY TAB BEFORE RELYING ON ANY OF THIS. Everything that
-    moved before this deploy has NO batch and cannot be traced. Nothing has
-    invented a batch number for it, because that would be fabricating a
-    traceability record. The screen shows traceable and untraceable as two
-    quantities, never as a percentage. Untraceable stock clears as it sells
-    through, or sooner if a physical count assigns real batch numbers to what
-    is on the shelf.
-
-    Picking is offered first-expiry-first-out, not first-in-first-out. Batches
-    with no expiry date recorded sort LAST -- an unknown date is not a distant
-    one.
-  * Migration b7890123456a -- two new tables, plus nullable batch_id on
-    stock_movements and sales_order_lines. No existing row is changed, and no
-    batch is invented for historical stock.
-  * Downstream sales, phase 7. What distributors sold onward, in the dossier's
-    new "Sell-through" tab, with marketers and outlets.
-
-    THIS POSTS NO JOURNAL ENTRY, and that is deliberate. A distributor selling
-    to a pharmacy is a transaction the company is not party to and already
-    recognised revenue on when it shipped to the distributor. Posting it would
-    double-count revenue in the live ledger.
-
-    VERIFIED AND CLAIMED ARE NEVER ADDED TOGETHER. Almost all of this is
-    self-reported. A sale arrives as REPORTED and counts toward nothing until
-    somebody OTHER than the person who reported it checks it against uploaded
-    evidence. Only the verified figure drives performance; the claimed figure
-    sits beside it labelled as unchecked. There is no combined total anywhere
-    in the API or the UI, on purpose.
-
-    Where a distributor reports selling more than we recorded shipping them,
-    the sale is still recorded and flagged as a stock discrepancy -- stock is
-    NOT driven negative to make it balance. Either the shipment record is
-    incomplete or the report is inflated, and both are worth knowing.
-
-    Batches follow the goods to the outlet, so a recall can now name the
-    pharmacy that bought an affected batch.
-  * Migration c8901234567b -- five new tables. No existing table is touched.
-  * Performance engine, phase 8. New "Performance" tab in the distributor
-    dossier: run-rate, month-by-month history, reviews and a scorecard.
-
-    EARLY IN A MONTH THE APP REFUSES TO PROJECT. Below a quarter of the
-    month's selling days it shows what has been verified so far and says no
-    forecast is possible yet. That is deliberate: four days of sales
-    extrapolated across a month is arithmetic, not a forecast, and a red light
-    built on it gets a distributor phoned about nothing.
-
-    Elapsed time is counted in SELLING DAYS (weekends excluded). Public
-    holidays are not, because Nigeria's move and some are declared days ahead
-    -- a fixed list would be confidently wrong rather than roughly right.
-
-    Every past month is measured against the target THAT WAS IN FORCE THEN.
-    Raising a target today does not retrospectively fail a distributor.
-
-    ONLY VERIFIED SALES COUNT toward any band, projection or review trigger.
-    The claimed figure is shown greyed beside it and counts toward nothing.
-
-    THERE IS NO OVERALL SCORE. Performance, compliance and evidence quality are
-    three separate readings -- averaging them would let a good sales month
-    outvote an expired licence.
-
-    Three consecutive months below 70% of target raise a review. A month with
-    NO target set breaks the run rather than counting as a failure: nobody can
-    miss a target that was never set. A review can conclude TARGET_RESET --
-    sometimes the honest finding is that the target was wrong.
-  * Migration d9012345678c -- two new tables. No existing table is touched.
-  * Attention list and scheduled jobs, phase 9. New sidebar entry
-    "Needs Attention" under Distribution Network.
-
-    THERE IS NO NOTIFICATIONS TABLE, deliberately. Every row is computed live
-    from the data that holds the truth, so an item disappears the moment the
-    problem is fixed and nothing can go stale. There is no mark-as-read,
-    because there is nothing stored to mark.
-
-    NOTHING IS SENT ANYWHERE, and that is worth knowing before anyone relies
-    on this. The app's push notification store lives in a file replaced on
-    every deploy, is not tied to user accounts, and the only send path
-    broadcasts to every subscriber -- so an alert about one distributor's
-    performance would reach whoever happened to be listening, or nobody. The
-    list is surfaced in the app instead.
-
-    Critical items -- recalled stock still in the field, critical corrective
-    actions -- cannot be snoozed. Everything else can, but snoozes always
-    expire and are per person: one manager hiding a row does not hide it from
-    the rest.
-
-    Jobs are idempotent by DATABASE CONSTRAINT, not by convention: a job runs
-    once per period, so a double-registered cron or a retry cannot repeat the
-    work. Press Run twice and the second press returns what the first found.
-    The review sweep REPORTS which distributors have earned a performance
-    review but does not open them -- that is a decision a person takes.
-
-  * ALSO FIXES A PHASE 6 DEAD END: a recalled batch could not be written off.
-    Every outbound movement was blocked, which was right for selling and wrong
-    for disposal -- recalled stock could never leave the system. DAMAGE and
-    ADJUST_OUT are now permitted, because destroying the goods is how a recall
-    is completed. Selling, transferring and consuming remain blocked.
-  * Migration e0123456789d -- two new tables. No existing table is touched.
-  * Distribution command centre, phase 10. New sidebar entry "Command Centre".
-    Coverage map, monthly ranking, territory roll-up and CSV exports.
-
-    NO MIGRATION AND NO CACHE. This phase stores nothing: every figure is
-    computed from the data that already holds it. A cached aggregate is wrong
-    for exactly as long as nobody notices.
-
-    ZERO IS NOT UNKNOWN, and the coverage screen is built around that. A state
-    with no LGAs loaded reports "not known", hatched, NOT a zero in pale green.
-    Those are opposite findings -- one says sell harder, the other says finish
-    the data entry -- and a single colour ramp renders them identically. Only
-    26 of Nigeria's 774 LGAs are loaded, so most of the map is currently
-    "unknown" and the screen says so at the top.
-
-    THERE IS NO HEALTH SCORE. One number for a board pack would have to average
-    a compliance failure against a good sales month.
-
-    EXPORTS ARE RECORDED in the distributor audit trail: a distributor CSV
-    carries names, phone numbers and trading history out of the building. The
-    sales export has separate verified and claimed columns rather than one
-    total -- a spreadsheet is where a claim becomes a fact, and nothing can put
-    the distinction back once the file is sent on.
-  * Recalls, returns and complaints, phase 11. New sidebar entry
-    "Recalls & Complaints". Raising a recall now goes through a managed
-    process: it blocks despatch AND produces the list of who holds the goods
-    and who was already sent them.
-
-    THE FIGURE TO READ IS "NEVER FOUND". A recall reconciliation shows four
-    quantities -- at risk when raised, returned, destroyed, still on our
-    shelves -- and whatever is left over is UNACCOUNTED. That is the number
-    that matters, because those units are still out there. A recall carrying
-    unaccounted units CANNOT BE CLOSED until somebody writes down what is
-    believed to have happened to them.
-
-    Returns go through the EXISTING returns screen. Two columns were added to
-    returned_stock (batch and recall); no second returns path was built,
-    because two paths would mean two answers to "how much came back".
-
-    ADVERSE EVENTS: a complaint can be flagged as possible patient harm. THE
-    APP NOTIFIES NO REGULATOR AND CANNOT. The flag records that a reporting
-    duty may have arisen; the regulator columns record what a PERSON did about
-    it. The warning is repeated every time, not shown once.
-
-    A complaint's description cannot be edited after it is recorded -- what the
-    complainant said is the thing being investigated.
-  * Migration f1234567890e -- three new tables, two nullable columns on the
-    existing returned_stock. No existing data is touched.
-  * Hardening, phase 12. NO MIGRATION.
-
-    A PERMISSIONS MATRIX YOU CAN TRUST, because it is not a document. GET
-    /api/security/permissions walks the running application and reports what
-    each route actually requires. It cannot drift from the code, because it is
-    read from the code. Current state of the distributor module: 44 admin-only,
-    70 authenticated, and exactly 3 public -- all three the distributor
-    ordering portal, each listed by name with its justification.
-
-    A TEST NOW FAILS IF ANYONE ADDS AN UNAUTHENTICATED ROUTE. Forgetting a
-    dependency, registering a router in the wrong block, or copying an existing
-    file all break the build and name the offending route, instead of shipping
-    quietly.
-
-    FIXED A REAL HOLE THIS REVIEW FOUND: the public ordering portal wrote a
-    database row for EVERY failed token. Logging misses is right -- a run of
-    them is what guessing at links looks like -- but from an unauthenticated
-    endpoint it let anyone on the internet grow the table without bound. That
-    is the failure mode where the monitoring is the outage. Attempts past 20
-    per address per hour are still refused; they just stop being written, and
-    the last row records that the cap was reached.
-
-    ALSO NEW: /api/security/audit shows the audit trail WITH the triggers that
-    make it append-only, and /api/security/immutability lists every
-    immutability guarantee this module claims so somebody can check they are
-    still true of the database actually running.
-
-    KNOWN LIMITATION, STATED RATHER THAN HIDDEN: the matrix reports what the
-    guards REQUIRE. It catches a missing guard; it does not catch a guard that
-    is present but wrong. Record-level access is not modelled -- any staff
-    login can read any distributor's record, and document and evidence
-    downloads are authenticated but not scoped to a distributor.
-  * WHO CAN SEE A DISTRIBUTOR RECORD is now restricted. The register,
-    territories, sell-through, performance and the command centre require
-    admin, sales_staff or customer_care. Marketers, production and warehouse
-    staff no longer see them, and the sidebar entries disappear for those
-    roles.
-
-    Batches, recalls and the attention list are DELIBERATELY still open to
-    every staff login: a picker has to know which batch to take, and a recall
-    has to be collected by whoever is in the warehouse. The attention list
-    filters instead -- non-distribution roles see recall and stock items but
-    not a distributor's commercial position.
-
-    NOTE: 'marketer' is excluded because the instruction named admin, sales
-    and customer care. If marketers need the register, add 'marketer' to
-    DISTRIBUTION_ROLES in backend/app/api/auth.py.
-
-  * ALL 774 LGAs ARE NOW SEEDED, up from 26. Every state has its full
-    complement, so territories can be drawn anywhere in Nigeria and the
-    coverage map no longer reports most of the country as "unknown".
-
-    The migration CHECKS ITSELF against the official per-state counts and
-    refuses to apply if any state is short, has a duplicate, or the national
-    total is not 774. Re-running it changes nothing and existing Lagos and FCT
-    rows keep their ids, so any territory already drawn on them is untouched.
-
-ONLY Lagos (20) and the FCT area councils (6) of Nigeria's 774 LGAs are seeded.
-Import the rest from an authoritative source via /api/geography/lgas/import --
-a misspelt LGA silently corrupts every territory report built on it.
+  * NO REGULATOR IS EVER NOTIFIED AUTOMATICALLY. An adverse-event flag
+    records that a reporting duty may have arisen. A person discharges it.
 "@ -ForegroundColor Gray

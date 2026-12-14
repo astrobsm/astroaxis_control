@@ -199,6 +199,32 @@ def compute_paye(annual_taxable: Decimal, bands: list) -> Decimal:
 # Payslip calculation
 # ---------------------------------------------------------------------------
 
+def effective_monthly_salary(staff_row, *, on) -> Decimal:
+    """The salary in force on a date, including any automatic January rise.
+
+    Computed from the agreed figure rather than written back onto the staff
+    record each January. A job that edits salaries once a year is a job whose
+    failure nobody notices until somebody is underpaid for twelve months, and
+    this system has no scheduler reliable enough to carry that.
+
+        effective = monthly_salary + annual_increment x (year - base_year)
+
+    With no `salary_base_year` there is no automatic rise, which is the right
+    answer for everybody whose pay is negotiated rather than scheduled. The
+    rise never runs backwards: a date before the base year pays the agreed
+    figure, not less than it.
+    """
+    base = money(getattr(staff_row, "monthly_salary", 0) or 0)
+    increment = money(getattr(staff_row, "annual_increment", 0) or 0)
+    base_year = getattr(staff_row, "salary_base_year", None)
+    if not base_year or increment <= 0:
+        return base
+    years = on.year - int(base_year)
+    if years <= 0:
+        return base
+    return money(base + increment * years)
+
+
 async def calculate_payslip(
     session: AsyncSession,
     *,
@@ -218,7 +244,12 @@ async def calculate_payslip(
     res = PayslipResult(staff_id=staff_row.id)
 
     # ---- Earnings ----
-    basic = money(staff_row.basic_salary or staff_row.monthly_salary or 0)
+    # `basic_salary` wins when it is set; otherwise the monthly salary, with
+    # any automatic January rise already in it.
+    basic = money(
+        getattr(staff_row, "basic_salary", None)
+        or effective_monthly_salary(staff_row, on=period_end)
+        or 0)
     housing = money(getattr(staff_row, "housing_allowance", 0) or 0)
     transport = money(getattr(staff_row, "transport_allowance", 0) or 0)
     other = money(getattr(staff_row, "other_allowances", 0) or 0)

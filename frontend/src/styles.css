@@ -712,6 +712,19 @@ h1, h2, h3,
   width: 7px; height: 7px; border-radius: 50%;
   background: var(--red-500); border: 2px solid #fff;
 }
+/* The attention bell carries the count, and is drawn only when the live list
+   actually has something in it. A badge that is always lit is decoration,
+   and people stop seeing it within a week. */
+.app-topbar .tb-icon .tb-count {
+  position: absolute; top: 2px; right: 2px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 999px; border: 2px solid #fff;
+  background: var(--red-500); color: #fff;
+  font-size: 0.62rem; font-weight: 700; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.app-topbar .tb-icon .tb-count.is-high { background: #D97706; }
+.app-topbar .tb-icon .tb-count.is-low { background: var(--gray-500); }
 .app-topbar .tb-date {
   font-size: 0.76rem; color: var(--gray-500); font-weight: 500; white-space: nowrap;
 }

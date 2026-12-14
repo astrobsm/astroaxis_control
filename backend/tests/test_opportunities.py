@@ -41,6 +41,7 @@ DROP TABLE IF EXISTS customer_opportunity_actions CASCADE;
 DROP TABLE IF EXISTS logistics_deliveries CASCADE;
 DROP TABLE IF EXISTS sales_order_lines CASCADE;
 DROP TABLE IF EXISTS sales_orders CASCADE;
+DROP TABLE IF EXISTS payments CASCADE;
 DROP TABLE IF EXISTS invoices CASCADE;
 DROP TABLE IF EXISTS products CASCADE;
 DROP TABLE IF EXISTS customers CASCADE;
@@ -58,6 +59,13 @@ CREATE TABLE customers (
     name VARCHAR(255) NOT NULL, phone VARCHAR(40), email VARCHAR(255),
     is_active BOOLEAN DEFAULT TRUE
 );
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_into_id UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_reason TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_of JSONB;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_by UUID;
 CREATE TABLE products (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     sku VARCHAR(64) UNIQUE NOT NULL, name VARCHAR(255) NOT NULL
@@ -69,7 +77,8 @@ CREATE TABLE sales_orders (
     status VARCHAR(32) DEFAULT 'confirmed',
     order_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     total_amount NUMERIC(18,2) DEFAULT 0
-);
+,
+    required_date TIMESTAMPTZ);
 CREATE TABLE sales_order_lines (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     sales_order_id UUID REFERENCES sales_orders(id) ON DELETE CASCADE,
@@ -80,9 +89,32 @@ CREATE TABLE invoices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     invoice_number VARCHAR(64) UNIQUE NOT NULL,
     customer_id UUID REFERENCES customers(id),
+    -- Debt is computed from ORDERS now, and an invoice is joined back to its
+    -- order to find the payments against it.
+    sales_order_id UUID REFERENCES sales_orders(id),
     due_date TIMESTAMPTZ, total_amount NUMERIC(18,2) DEFAULT 0,
     paid_amount NUMERIC(18,2) DEFAULT 0, status VARCHAR(32) DEFAULT 'pending'
 );
+CREATE TABLE payments (
+    -- These files share one database and several of them drop and
+    -- recreate this table. Leaving the column out makes the payment
+    -- tests fail depending on which file ran last.
+    recorded_by_id UUID,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    invoice_id UUID REFERENCES invoices(id),
+    amount NUMERIC(18,2) DEFAULT 0, payment_method VARCHAR(40),
+    payment_date TIMESTAMPTZ DEFAULT NOW(), reference VARCHAR(160), notes TEXT
+);
+-- These test files share ONE database and several of them drop and
+-- recreate `payments`. Whichever ran last decided what the table
+-- looked like for every file after it, so the debt and reconciliation
+-- tests passed or failed according to collection order. This file's
+-- own CREATE above is deliberately minimal -- these statements put
+-- back everything the REAL schema has, additively, so the table it
+-- leaves behind is never short for the next file.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS recorded_by_id UUID;
+
 CREATE TABLE logistics_deliveries (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     delivery_number VARCHAR(64) UNIQUE NOT NULL,
@@ -106,6 +138,21 @@ def _apply(conn, name):
         mod.upgrade()
 
 
+# `order_credit_totals` is a VIEW in production (migration j2023456789i); the
+# debt queries LEFT JOIN it to subtract returned goods. Returns are not what
+# this file tests, so it is stubbed empty -- created only if absent, never
+# replaced, so a file that needs the real one can define it instead.
+CREDIT_VIEW = """
+DO $$ BEGIN
+  IF to_regclass('public.order_credit_totals') IS NULL THEN
+    EXECUTE 'CREATE VIEW order_credit_totals AS
+               SELECT so.id AS sales_order_id, 0::numeric AS credited
+                 FROM sales_orders so WHERE false';
+  END IF;
+END $$;
+"""
+
+
 @pytest_asyncio.fixture
 async def db():
     seng = create_engine(TEST_DB.replace("+asyncpg", ""), future=True)
@@ -114,6 +161,7 @@ async def db():
         for stmt in SCHEMA.strip().split(";"):
             if stmt.strip():
                 c.execute(text(stmt))
+        c.execute(text(CREDIT_VIEW))
         c.commit()
         _apply(c, "o0123456789n_opportunity_queue.py")
         # The queue excludes absorbed duplicates, so it needs the

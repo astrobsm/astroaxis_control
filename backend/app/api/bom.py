@@ -63,6 +63,9 @@ class RecordOutputRequest(BaseModel):
     # Only used when the order has no batch yet, which is the case for every
     # order the older production module created. Left blank, one is generated.
     batch_number: Optional[str] = None
+    # The day the goods were actually made, which is not necessarily the day
+    # somebody wrote the run up. Required through this endpoint.
+    manufactured_on: Optional[str] = None
 
 
 # Pydantic schemas
@@ -384,6 +387,8 @@ async def record_production_output(
     damaged output is written off and never becomes sellable inventory."""
     from datetime import date as _date
     expiry = _date.fromisoformat(request.expiry_date) if request.expiry_date else None
+    made_on = (_date.fromisoformat(request.manufactured_on)
+               if request.manufactured_on else None)
     result = await production_runs.record_output(
         session, order_id=UUID(order_id),
         quantity_good=request.quantity_good,
@@ -391,7 +396,11 @@ async def record_production_output(
         damage_reason=request.damage_reason,
         warehouse_id=UUID(request.warehouse_id) if request.warehouse_id else None,
         expiry_date=expiry, actor=user, notes=request.notes,
-        batch_number=request.batch_number)
+        batch_number=request.batch_number, manufactured_on=made_on,
+        # Compulsory through the screen. The service keeps them optional so
+        # the older production module, which records output without ever
+        # touching this endpoint, is not broken by the new rule.
+        require_batch_details=True)
     await session.commit()
     return result
 

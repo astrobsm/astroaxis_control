@@ -56,7 +56,11 @@ async def engine():
                 invoice_number VARCHAR(100),
                 total_amount NUMERIC(18,2) DEFAULT 0,
                 paid_amount NUMERIC(18,2) DEFAULT 0,
-                due_date DATE, status VARCHAR(30) DEFAULT 'unpaid')
+                -- TIMESTAMPTZ, not DATE: the ORM says TIMESTAMPTZ, and a
+                -- DATE here left the shared `invoices` table drifted for
+                -- every module collected after this one.
+                due_date TIMESTAMPTZ,
+                status VARCHAR(30) DEFAULT 'unpaid')
         """))
         c.commit()
     seng.dispose()

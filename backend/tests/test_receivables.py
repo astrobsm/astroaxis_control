@@ -75,6 +75,10 @@ CREATE TABLE invoice_lines (
     line_total NUMERIC(18,2) NOT NULL
 );
 CREATE TABLE payments (
+    -- These files share one database and several of them drop and
+    -- recreate this table. Leaving the column out makes the payment
+    -- tests fail depending on which file ran last.
+    recorded_by_id UUID,
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     invoice_id UUID NOT NULL REFERENCES invoices(id),
     payment_method VARCHAR(50) NOT NULL,
@@ -87,6 +91,66 @@ CREATE TABLE payments (
 """
 
 
+# The columns the debt queries need on `invoices`, applied additively after
+# this file's own DDL. These test files share one database and several DROP
+# ... CASCADE each other's tables, so without this a file inherits whatever
+# shape the previous one happened to leave behind.
+DEBT_SCHEMA = """
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS sales_order_id UUID;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS customer_id UUID;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS invoice_date TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS due_date TIMESTAMPTZ;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS total_amount NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status VARCHAR(32) DEFAULT 'pending';
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS required_date TIMESTAMPTZ;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS status VARCHAR(32) DEFAULT 'pending';
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS customer_id UUID;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS order_date TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS total_amount NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS unit VARCHAR(32);
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS product_id UUID;
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS quantity NUMERIC(18,6) DEFAULT 0;
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS unit_price NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE sales_order_lines ADD COLUMN IF NOT EXISTS line_total NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(32) DEFAULT 'unpaid';
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS customer_code VARCHAR(32);
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS phone VARCHAR(64);
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS email VARCHAR(255);
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS address TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_into_id UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_reason TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_of JSONB;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
+-- The ORM selects every mapped column, so a fixture that omits one
+-- breaks any endpoint that loads the model.
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+"""
+
+# `order_credit_totals` is a VIEW in production (migration j2023456789i); the
+# debt queries LEFT JOIN it to subtract returned goods. A DROP TABLE ...
+# CASCADE on sales_orders takes it with them, so it is recreated here when
+# absent -- and never replaced, so a file that needs the real one can define
+# it instead.
+CREDIT_VIEW = """
+DO $$ BEGIN
+  IF to_regclass('public.order_credit_totals') IS NULL THEN
+    EXECUTE 'CREATE VIEW order_credit_totals AS
+               SELECT so.id AS sales_order_id, 0::numeric AS credited
+                 FROM sales_orders so WHERE false';
+  END IF;
+END $$;
+"""
+
+
 @pytest_asyncio.fixture
 async def engine():
     eng = create_async_engine(TEST_DB, future=True)
@@ -95,6 +159,10 @@ async def engine():
         for stmt in SCHEMA.strip().split(";"):
             if stmt.strip():
                 await conn.execute(text(stmt))
+        for stmt in DEBT_SCHEMA.split(";"):
+            if stmt.strip():
+                await conn.execute(text(stmt))
+        await conn.execute(text(CREDIT_VIEW))
     yield eng
     await eng.dispose()
 

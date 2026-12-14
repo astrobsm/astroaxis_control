@@ -117,6 +117,9 @@ function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
   // are tracked in two places that can disagree, and neither knows about the
   // other.
   const needsManifest = kind === 'SALES_TO_VEHICLE';
+  // The last moment anybody here holds the goods. After this the
+  // next person to read the batch number is the customer.
+  const needsBatchCheck = kind === 'SALES_TO_VEHICLE';
 
   useEffect(() => {
     if (!needsManifest) { setManifests([]); return; }
@@ -156,12 +159,30 @@ function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [query, wantsRawMaterials]);
 
+  // Which batches of a product are actually on this shelf, soonest expiry
+  // first. Keyed by product so a release with several lines keeps them apart.
+  const [batchesFor, setBatchesFor] = useState({});
+
+  const loadBatches = useCallback(async (productId) => {
+    if (!fromId || !productId) return;
+    try {
+      const r = await req(
+        `/api/batches/available?product_id=${productId}&warehouse_id=${fromId}`);
+      setBatchesFor((prev) => ({ ...prev, [productId]: r.batches || [] }));
+    } catch (e) {
+      notify?.('Could not load the batches on this shelf', 'error');
+    }
+  }, [fromId, notify]);
+
   const addLine = (item) => {
     if (lines.some((l) => l.id === item.id)) {
       notify?.(`${item.name} is already on this release`, 'info');
       return;
     }
-    setLines([...lines, { ...item, quantity: '' }]);
+    setLines([...lines, { ...item, quantity: '', batch_id: '',
+                          confirmed_batch_number: '',
+                          confirmed_expiry_date: '' }]);
+    if (!item.isRaw) loadBatches(item.id);
     setQuery('');
     setResults([]);
   };
@@ -195,9 +216,23 @@ function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
       if (!q || Number.isNaN(q) || q <= 0) {
         notify?.(`${l.name} needs a quantity above zero`, 'error'); return;
       }
+      if (needsBatchCheck && !l.isRaw) {
+        if (!l.batch_id) {
+          notify?.(`Pick the batch of ${l.name} being loaded`, 'error'); return;
+        }
+        if (!l.confirmed_batch_number?.trim() || !l.confirmed_expiry_date) {
+          notify?.(
+            `Enter the batch number and expiry printed on the ${l.name} cartons`,
+            'error');
+          return;
+        }
+      }
       payload.lines.push(l.isRaw
         ? { raw_material_id: l.id, quantity: q, unit: l.unit }
-        : { product_id: l.id, quantity: q, unit: l.unit });
+        : { product_id: l.id, quantity: q, unit: l.unit,
+            batch_id: l.batch_id || null,
+            confirmed_batch_number: l.confirmed_batch_number?.trim() || null,
+            confirmed_expiry_date: l.confirmed_expiry_date || null });
     }
 
     setBusy(true);
@@ -391,6 +426,57 @@ function ReleaseForm({ kinds, warehouses, onDone, onCancel, notify }) {
                   </td>
                 </tr>
               ))}
+              {needsBatchCheck && lines.filter((l) => !l.isRaw).map((l) => {
+                const i = lines.findIndex((x) => x.id === l.id);
+                const opts = batchesFor[l.id] || [];
+                const set = (patch) => {
+                  const next = [...lines];
+                  next[i] = { ...lines[i], ...patch };
+                  setLines(next);
+                };
+                return (
+                  <tr key={`${l.id}-batch`}>
+                    <td style={td()} colSpan={4}>
+                      <div style={{ fontSize: 12, color: color.textSecondary,
+                                    marginBottom: 6 }}>
+                        <strong>{l.name}</strong> &mdash; pick the batch being
+                        loaded, then type what is printed on the cartons. Do not
+                        copy it from the list: the point of the check is to
+                        catch the shelf and the record disagreeing.
+                      </div>
+                      <div style={{ display: 'grid', gap: 8,
+                                    gridTemplateColumns:
+                                      'repeat(auto-fit, minmax(150px, 1fr))' }}>
+                        <select style={inputStyle} value={l.batch_id || ''}
+                                onChange={(e) => set({ batch_id: e.target.value })}>
+                          <option value="">Batch on the shelf&hellip;</option>
+                          {opts.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.batch_number}
+                              {b.expiry_date ? ` \u00b7 exp ${String(b.expiry_date).slice(0, 10)}` : ''}
+                              {b.on_hand != null ? ` \u00b7 ${b.on_hand}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <input style={inputStyle}
+                               value={l.confirmed_batch_number || ''}
+                               placeholder="Batch no. on the carton"
+                               onChange={(e) => set({ confirmed_batch_number: e.target.value })} />
+                        <input style={inputStyle} type="date"
+                               value={l.confirmed_expiry_date || ''}
+                               onChange={(e) => set({ confirmed_expiry_date: e.target.value })} />
+                      </div>
+                      {opts.length === 0 && (
+                        <div style={{ fontSize: 11.5, color: color.textMuted,
+                                      marginTop: 6 }}>
+                          No batch of this product has stock in the sending
+                          store.
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

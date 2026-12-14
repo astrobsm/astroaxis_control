@@ -29,6 +29,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Every change that passes through the app, recorded once, by one thing.
+# Added AFTER CORS so it runs INSIDE it: middleware wraps in reverse order of
+# registration, and an audit layer outside CORS would log the browser's
+# preflight OPTIONS as if it were a real action.
+from app.middleware_audit import AuditMiddleware  # noqa: E402
+app.add_middleware(AuditMiddleware)
+
 # Frontend serving - MUST be before API routers to avoid auth conflicts
 # Calculate path: __file__ is /app/app/main.py, so parent.parent is /app
 frontend_build_path = Path(__file__).parent.parent / "frontend" / "build"
@@ -92,7 +99,7 @@ async def health():
 
 # Import and include API routers (no COM/Oracle dependencies)
 try:
-    from app.api import staff, attendance, products, raw_materials, stock, warehouses, production, sales, stock_management, bom, settings, auth, permissions, financial, bulk_upload, notifications, production_consumables, machines_equipment, production_completions, marketing, hr_customercare, payment_tracking, procurement, logistics, warehouse_transfers, returns, damaged_transfers, receive_transfers, legacy_debts, communication, sop, public_orders, production_tasks, profits, announcements, radio, geo, regulatory, wifi, accounting, payroll, assets, budgeting, tax, maintenance, dashboard, costs, settlements, wallet, calls, telephony_webhook, geography, distributors, portal, batches, downstream, performance, inbox, command_centre, recalls, security_review, meetings, field, opportunities, customer_dedupe, messaging, quotations, staff_engagement, reservations, delivery, customer_timeline, payments_api, paystack_webhook, conversations, whatsapp_webhook, custody, consumables, consumption, replenishment, consumption_analytics
+    from app.api import staff, attendance, products, raw_materials, stock, warehouses, production, sales, stock_management, bom, settings, auth, permissions, financial, bulk_upload, notifications, production_consumables, machines_equipment, production_completions, marketing, hr_customercare, payment_tracking, procurement, logistics, warehouse_transfers, returns, damaged_transfers, receive_transfers, legacy_debts, communication, sop, public_orders, production_tasks, profits, announcements, radio, geo, regulatory, wifi, accounting, payroll, assets, budgeting, tax, maintenance, dashboard, costs, settlements, wallet, calls, telephony_webhook, geography, distributors, portal, batches, downstream, performance, inbox, command_centre, recalls, security_review, meetings, field, opportunities, customer_dedupe, messaging, quotations, staff_engagement, reservations, delivery, customer_timeline, payments_api, paystack_webhook, conversations, whatsapp_webhook, custody, consumables, consumption, replenishment, consumption_analytics, returns_settlement, staff_offboarding, vat, qms, clinical, payment_reconciliation, audit, fulfilment, work, idcards, verify_staff, recruitment, recruit_public, calendar
     
     from fastapi import Depends
     from app.api.auth import require_authenticated_user, require_admin
@@ -143,10 +150,34 @@ try:
     # checked inside the router. It is mounted here rather than in the authed
     # block because a Bonnesante staff session must NOT be accepted on it.
     app.include_router(field.router)
+    # verify_staff: the QR on the back of a staff ID card. The person
+    # scanning it is a hospital storekeeper or a security guard with no
+    # account here, so the long random token in the URL path IS the
+    # credential -- only its sha256 is stored, every check is logged
+    # including the ones matching nothing, and it is rate-limited by
+    # address. It returns a fixed handful of public fields and NOT the
+    # phone number printed on the card. Issuing and revoking cards is NOT
+    # here: that is in idcards.py behind the module grant.
+    # recruit_public: the three recruitment links -- the vacancy's
+    # application form, a candidate's own page, and a new employee's
+    # handbook, assessment and electronic signature. The people using them
+    # are job applicants, so there is no account to sign in to and the long
+    # random token in the URL path IS the credential; only an HMAC
+    # fingerprint is stored, with the purpose in the message so one kind of
+    # token cannot be replayed as another.
+    #
+    # Nothing here selects a question's correct option, model answer or
+    # marking guide, no route returns another applicant's anything, and the
+    # apply route caps submissions per address per hour. Advertising,
+    # screening, scoring and deciding are NOT here: they are in
+    # recruitment.py behind the module grant.
+    app.include_router(verify_staff.router)
+    app.include_router(recruit_public.router)
 
     # --- Admin only -------------------------------------------------------
     app.include_router(permissions.router, dependencies=admin_only)
     app.include_router(financial.router, dependencies=admin_only)
+    app.include_router(audit.router, dependencies=admin_only)
 
     # --- Authenticated ----------------------------------------------------
     for _router in (
@@ -155,7 +186,9 @@ try:
         messaging, quotations, staff_engagement, reservations, delivery,
         customer_timeline, payments_api, conversations, custody,
         consumables, consumption, replenishment,
-        consumption_analytics,
+        consumption_analytics, returns_settlement, staff_offboarding,
+        vat, qms, clinical, payment_reconciliation, fulfilment, work,
+        idcards, recruitment, calendar,
         staff, products, raw_materials, stock, warehouses, production, sales,
         stock_management, bom, settings, bulk_upload, notifications,
         production_consumables, machines_equipment, production_completions,
@@ -297,6 +330,29 @@ async def _start_field_purge_scheduler():
 @app.on_event("shutdown")
 async def _stop_field_purge_scheduler():
     task = getattr(app.state, "_field_purge_task", None)
+    if task:
+        task.cancel()
+
+
+# Background scheduler: draft last month's payroll once the month is over.
+#
+# It drafts only. Nobody is paid and nothing reaches the ledger until an admin
+# approves it, which is where the money decision belongs. What this removes is
+# the clerical step of remembering to press calculate, not the control.
+@app.on_event("startup")
+async def _start_payroll_monthly_scheduler():
+    try:
+        import asyncio
+        from app.services.payroll_run import monthly_scheduler
+        app.state._payroll_task = asyncio.create_task(monthly_scheduler())
+        print("✅ Monthly payroll draft scheduler started (daily)")
+    except Exception as exc:
+        print(f"⚠️  Monthly payroll scheduler not started: {exc}")
+
+
+@app.on_event("shutdown")
+async def _stop_payroll_monthly_scheduler():
+    task = getattr(app.state, "_payroll_task", None)
     if task:
         task.cancel()
 

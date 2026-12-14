@@ -9,7 +9,7 @@ expensive and immediately visible to every member of staff.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID, uuid4
@@ -20,6 +20,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.payroll import (
     calculate_payslip, load_rate_config, money)
+
+
+def month_bounds(on=None):
+    """First and last day of the month containing `on` (today by default).
+
+    Payroll is monthly here: the rate config's overtime threshold and the tax
+    bands are both monthly figures, so a period that is not a whole month
+    quietly computes the wrong answer rather than failing.
+    """
+    from calendar import monthrange
+    today = on or date.today()
+    last = monthrange(today.year, today.month)[1]
+    return date(today.year, today.month, 1), date(today.year, today.month, last)
 
 
 async def create_payroll_run(
@@ -65,21 +78,24 @@ async def create_payroll_run(
                 f"overpay hourly staff. Run each month separately."),
         )
 
-    # Refuse a second run for the same period unless the earlier one was
-    # cancelled. Paying a month twice is not recoverable by a code fix.
-    clash = (await session.execute(
-        text("""SELECT run_number, status FROM payroll_runs
-                 WHERE period_start = :s AND period_end = :e
-                   AND status <> 'CANCELLED' LIMIT 1"""),
-        {"s": period_start, "e": period_end},
-    )).first()
-    if clash:
-        raise HTTPException(
-            status_code=400,
-            detail=(f"Payroll run {clash.run_number} already exists for this "
-                    f"period (status {clash.status}). Cancel it before "
-                    f"creating another."),
-        )
+    # Who has already been paid for this period. The guard used to be on the
+    # RUN: any second run for a period was refused outright, which meant a run
+    # covering two people locked the other twelve out of that month entirely.
+    # The rule people actually need is one payslip per person per period, so
+    # that is what is checked -- and `ux_payslip_staff_period` enforces the
+    # same thing in the database, because paying somebody twice for one month
+    # is not recoverable by a code fix.
+    already = {
+        str(row.staff_id): row.run_number
+        for row in (await session.execute(
+            text("""SELECT p.staff_id, r.run_number
+                      FROM payslips p
+                      JOIN payroll_runs r ON r.id = p.run_id
+                     WHERE p.period_start = :s AND p.period_end = :e
+                       AND NOT p.is_void"""),
+            {"s": period_start, "e": period_end},
+        )).fetchall()
+    }
 
     config = await load_rate_config(session, on=period_end)
 
@@ -94,7 +110,8 @@ async def create_payroll_run(
             SELECT s.id, s.employee_id, s.first_name, s.last_name,
                    s.payment_mode, s.hourly_rate, s.monthly_salary,
                    s.basic_salary, s.housing_allowance, s.transport_allowance,
-                   s.other_allowances, s.tax_exempt
+                   s.other_allowances, s.tax_exempt,
+                   s.annual_increment, s.salary_base_year
               FROM staff s {where}
              ORDER BY s.employee_id
         """),
@@ -126,7 +143,18 @@ async def create_payroll_run(
     employer_total = Decimal("0.00")
     skipped = []
 
+    paid_already = []
     for st in staff:
+        if str(st.id) in already:
+            # Not an error: re-running a month to pick up somebody who was
+            # missed is a normal thing to do. The people already paid are
+            # simply left alone, and named so nobody assumes they were
+            # included.
+            paid_already.append(
+                f"{st.employee_id} {st.first_name} {st.last_name} "
+                f"(on {already[str(st.id)]})")
+            continue
+
         hours = None
         if (st.payment_mode or "").lower() == "hourly":
             hours = (await session.execute(
@@ -159,9 +187,10 @@ async def create_payroll_run(
                 INSERT INTO payslips
                     (id, run_id, staff_id, payslip_number, basic_salary,
                      gross_pay, taxable_income, total_deductions, net_pay,
-                     employer_contributions, regular_hours, overtime_hours)
+                     employer_contributions, regular_hours, overtime_hours,
+                     period_start, period_end)
                 VALUES (:id, :run, :staff, :num, :basic, :gross, :taxable,
-                        :ded, :net, :emp, :rh, :oh)
+                        :ded, :net, :emp, :rh, :oh, :ps, :pe)
             """),
             {"id": str(payslip_id), "run": str(run_id), "staff": str(st.id),
              "num": f"PS-{run_number}-{st.employee_id}",
@@ -169,7 +198,8 @@ async def create_payroll_run(
              "taxable": str(slip.taxable),
              "ded": str(slip.total_deductions), "net": str(slip.net),
              "emp": str(slip.employer_contributions),
-             "rh": str(slip.regular_hours), "oh": str(slip.overtime_hours)},
+             "rh": str(slip.regular_hours), "oh": str(slip.overtime_hours),
+             "ps": period_start, "pe": period_end},
         )
         for c in slip.components:
             await session.execute(
@@ -193,6 +223,25 @@ async def create_payroll_run(
         net_total += slip.net
         employer_total += slip.employer_contributions
 
+    # A run that produced nothing is not a run. Leaving an empty one behind
+    # would clutter the history and, worse, read as "this month was done".
+    if gross_total <= 0:
+        await session.execute(
+            text("DELETE FROM payroll_runs WHERE id = :id"),
+            {"id": str(run_id)})
+        if paid_already:
+            raise HTTPException(
+                status_code=409,
+                detail=("Everybody in this period has already been paid: "
+                        + "; ".join(paid_already)
+                        + ". Cancel the earlier run if it was wrong."))
+        raise HTTPException(
+            status_code=400,
+            detail=("Nothing to pay for this period. "
+                    + ("Nobody had attendance recorded: "
+                       + "; ".join(skipped) if skipped
+                       else "No staff matched.")))
+
     await session.execute(
         text("""UPDATE payroll_runs
                    SET gross_total = :g, deductions_total = :d,
@@ -205,8 +254,11 @@ async def create_payroll_run(
     return {
         "run_id": run_id, "run_number": run_number,
         "rate_config": config.name,
-        "staff_paid": len(staff) - len(skipped),
+        "staff_paid": len(staff) - len(skipped) - len(paid_already),
         "staff_skipped": skipped,
+        # Named rather than counted: "12 skipped" tells nobody whether the
+        # person they were looking for is in this run.
+        "already_paid": paid_already,
         "gross_total": gross_total,
         "deductions_total": deductions_total,
         "net_total": net_total,
@@ -343,3 +395,58 @@ async def approve_payroll_run(
 
     return {"run_number": run.run_number, "journal_entry_id": entry_id,
             "posted": entry_id is not None}
+
+
+async def monthly_scheduler() -> None:
+    """Draft the month's payroll once the month is over, daily, forever.
+
+    WHY IT DRAFTS AND STOPS
+    A draft pays nobody and posts nothing. The admin still approves it, which
+    is where the money decision lives. Automating the calculation removes the
+    clerical step; automating the approval would remove the control.
+
+    WHY IT RUNS AFTER THE MONTH ENDS
+    Hourly staff are paid from attendance, so a run on the 28th misses the
+    last days of work. It drafts the PREVIOUS month, on or after the 1st.
+
+    WHY RUNNING IT EVERY DAY IS SAFE
+    `create_payroll_run` skips anybody who already holds a payslip for the
+    period, and a run with nobody left to pay is refused rather than created
+    empty. So a second pass adds nobody twice; it only ever picks up somebody
+    who became payable since. That makes a missed day self-correcting, which
+    a once-a-month trigger would not be.
+    """
+    import asyncio
+    import logging
+
+    log = logging.getLogger("payroll.monthly")
+    from app.db import AsyncSessionLocal
+
+    while True:
+        try:
+            await asyncio.sleep(60 * 60 * 24)
+            today = date.today()
+            # The month just gone.
+            last_day_prev = date(today.year, today.month, 1) - timedelta(days=1)
+            start, end = month_bounds(last_day_prev)
+
+            async with AsyncSessionLocal() as session:
+                try:
+                    result = await create_payroll_run(
+                        session, period_start=start, period_end=end,
+                        staff_ids=None, bonuses={}, created_by=None)
+                    await session.commit()
+                    log.info("Drafted payroll %s for %s-%s (%s staff)",
+                             result["run_number"], start, end,
+                             result["staff_paid"])
+                except HTTPException as exc:
+                    # 409 means everybody is already paid: the normal state
+                    # for every day of the month after the first pass.
+                    await session.rollback()
+                    if exc.status_code not in (400, 409):
+                        raise
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # One bad pass must not end the loop; tomorrow's will try again.
+            log.exception("Monthly payroll draft failed")

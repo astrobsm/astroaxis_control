@@ -290,6 +290,19 @@ class ReturnedStock(Base):
     processed_by = sa.Column(UUID(as_uuid=True), sa.ForeignKey('staff.id'))
     notes = sa.Column(sa.Text)
     created_at = sa.Column(sa.DateTime, server_default=func.now())
+    # Which sale the goods came from, and what they were worth on it. The
+    # price is snapshotted, never read from today's price list.
+    sales_order_line_id = sa.Column(UUID(as_uuid=True), sa.ForeignKey('sales_order_lines.id'))
+    unit_price = sa.Column(sa.Numeric(18, 6))
+    return_value = sa.Column(sa.Numeric(18, 2))
+    # Who took the return in. A user id, because `processed_by` was resolved
+    # by matching a staff name and is NULL on almost every live row.
+    recorded_by_user_id = sa.Column(UUID(as_uuid=True), sa.ForeignKey('users.id'))
+    recorded_by_name = sa.Column(sa.String(255))
+    settlement_status = sa.Column(sa.String(32), nullable=False, default='needs_review')
+    settled_at = sa.Column(sa.TIMESTAMP(timezone=True))
+    refund_approved_by = sa.Column(UUID(as_uuid=True), sa.ForeignKey('users.id'))
+    refund_approved_reason = sa.Column(sa.Text)
 
 # Sales Models
 class Customer(Base):
@@ -303,6 +316,24 @@ class Customer(Base):
     credit_limit = sa.Column(sa.Numeric(12,2), default=0)
     is_active = sa.Column(sa.Boolean, default=True)
     created_at = sa.Column(sa.TIMESTAMP(timezone=True), server_default=func.now())
+    # Who registered this customer. Nullable forever: every row that existed
+    # before migration r2023456789q has no honest value, and the screen says
+    # "not recorded" rather than guessing one.
+    created_by = sa.Column(UUID(as_uuid=True), sa.ForeignKey('users.id'),
+                           nullable=True, index=True)
+    # Set when this record was absorbed into another by a merge. A row with
+    # this set is NOT a customer any more -- its orders, invoices and debts
+    # now belong to the survivor -- so it must not appear in any list, be
+    # selectable on a new order, or be counted.
+    merged_into_id = sa.Column(UUID(as_uuid=True), nullable=True, index=True)
+    merged_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+    # Set only when this record was created despite looking like one that
+    # already existed. Who said it was different, when, why, and what they
+    # were shown at the time.
+    duplicate_ack_by = sa.Column(UUID(as_uuid=True), nullable=True)
+    duplicate_ack_at = sa.Column(sa.TIMESTAMP(timezone=True), nullable=True)
+    duplicate_ack_reason = sa.Column(sa.Text, nullable=True)
+    duplicate_ack_of = sa.Column(JSONB, nullable=True)
 
 class SalesOrder(Base):
     __tablename__ = 'sales_orders'

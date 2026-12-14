@@ -1,7 +1,7 @@
 ﻿import React, { useState } from 'react';
 import API_BASE_URL from './config';
 import { requireLocation } from './utils/geo';
-import { authedFetch } from './utils/api';
+import { authedFetch, startLocationTracking } from './utils/api';
 
 function Login({ onLoginSuccess }) {
   const [isRegistering, setIsRegistering] = useState(false);
@@ -72,6 +72,7 @@ function Login({ onLoginSuccess }) {
         }
 
         localStorage.setItem('access_token', data.access_token);
+        startLocationTracking();
         localStorage.setItem('user', JSON.stringify(data.user));
         onLoginSuccess(data.user);
         setLoading(false);
@@ -115,6 +116,7 @@ function Login({ onLoginSuccess }) {
       }
 
       localStorage.setItem('access_token', data.access_token);
+        startLocationTracking();
       localStorage.setItem('user', JSON.stringify(data.user));
       onLoginSuccess(data.user);
     } catch (err) {

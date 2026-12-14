@@ -66,6 +66,19 @@ CREATE TABLE customers (
     address TEXT, is_active BOOLEAN DEFAULT TRUE,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS address TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_into_id UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_reason TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_of JSONB;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS created_by UUID;
 CREATE TABLE sales_orders (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     order_number VARCHAR(64) UNIQUE NOT NULL,
@@ -74,6 +87,15 @@ CREATE TABLE sales_orders (
     order_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     total_amount NUMERIC(18,2) DEFAULT 0
 );
+-- Additive. These files share one database and several DROP ...
+-- CASCADE each other's tables, so a column omitted here is a
+-- column missing for every file that runs afterwards.
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS required_date TIMESTAMPTZ;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS order_date TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS status VARCHAR(32) DEFAULT 'pending';
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(32) DEFAULT 'unpaid';
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE sales_orders ADD COLUMN IF NOT EXISTS total_amount NUMERIC(18,2) DEFAULT 0;
 CREATE TABLE invoices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     invoice_number VARCHAR(64) UNIQUE NOT NULL,
@@ -86,12 +108,36 @@ CREATE TABLE invoices (
     status VARCHAR(32) DEFAULT 'pending',
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS invoice_date TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS due_date TIMESTAMPTZ;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS sales_order_id UUID;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS total_amount NUMERIC(18,2) DEFAULT 0;
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS status VARCHAR(32) DEFAULT 'pending';
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS notes TEXT;
 CREATE TABLE payments (
+    -- These files share one database and several of them drop and
+    -- recreate this table. Leaving the column out makes the payment
+    -- tests fail depending on which file ran last.
+    recorded_by_id UUID,
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     invoice_id UUID REFERENCES invoices(id),
     amount NUMERIC(18,2) NOT NULL DEFAULT 0,
     payment_date TIMESTAMPTZ DEFAULT NOW()
 );
+-- These test files share ONE database and several of them drop and
+-- recreate `payments`. Whichever ran last decided what the table
+-- looked like for every file after it, so the debt and reconciliation
+-- tests passed or failed according to collection order. This file's
+-- own CREATE above is deliberately minimal -- these statements put
+-- back everything the REAL schema has, additively, so the table it
+-- leaves behind is never short for the next file.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS reference VARCHAR(255);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS recorded_by_id UUID;
+
 CREATE TABLE call_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     customer_id UUID REFERENCES customers(id)
@@ -529,3 +575,56 @@ async def test_the_database_refuses_a_self_merge(db):
             "UPDATE customers SET merged_into_id = id, merged_at = NOW() "
             "WHERE id = :i"), {"i": str(c)})
     assert "ck_customer_merge" in str(e.value)
+
+
+@pytest.mark.asyncio
+async def test_a_merged_customer_is_gone_from_the_customer_list(db):
+    """Eighteen merges were done and all eighteen records kept showing.
+
+    `list_customers` filtered on `is_active`, and a merge happens to set that
+    false, so for a while the two looked like the same filter. They are not:
+    the customer screen and the deduplication screen both ask for
+    active_only=false, and every merged record came straight back.
+
+    A merged record is not an inactive customer. It is not a customer.
+    """
+    from app.api.sales import list_customers
+
+    keep = await _customer(db, "KEEPER PHARMACY")
+    gone = await _customer(db, "DUPLICATE PHARMACY")
+    await svc.merge(db, surviving_id=keep, merged_ids=[gone],
+                    reason="same shop, name typed twice")
+    await db.commit()
+
+    for active_only in (True, False):
+        page = await list_customers(
+            skip=0, limit=1000, active_only=active_only,
+            include_merged=False, search=None, session=db)
+        ids = {str(c.id) for c in page.items}
+        assert str(gone) not in ids, (
+            f"a merged record came back with active_only={active_only}")
+        assert str(keep) in ids, "the survivor must still be listed"
+
+    # Still reachable on purpose, for looking at what a merge did.
+    page = await list_customers(
+        skip=0, limit=1000, active_only=False, include_merged=True,
+        search=None, session=db)
+    assert str(gone) in {str(c.id) for c in page.items}
+
+
+@pytest.mark.asyncio
+async def test_the_count_matches_the_rows(db):
+    """A total that counts what the page excludes is its own bug."""
+    from app.api.sales import list_customers
+
+    keep = await _customer(db, "COUNTED PHARMACY")
+    gone = await _customer(db, "NOT COUNTED PHARMACY")
+    await svc.merge(db, surviving_id=keep, merged_ids=[gone],
+                    reason="same shop")
+    await db.commit()
+
+    page = await list_customers(skip=0, limit=1000, active_only=False,
+                                include_merged=False, search=None,
+                                session=db)
+    assert page.total == len(page.items), (
+        "the header count includes merged records the list leaves out")

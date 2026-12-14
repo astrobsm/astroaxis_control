@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS customers (
 -- above is a no-op and these columns may be missing. The consent migration
 -- builds an index over merged_into_id, so it has to be there either way.
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS merged_into_id UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_by UUID;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_reason TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS duplicate_ack_of JSONB;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS marketing_consent VARCHAR(12) NOT NULL DEFAULT 'UNKNOWN';
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS do_not_contact BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS do_not_contact_until DATE;

@@ -24,4 +24,14 @@ AsyncSessionLocal = sessionmaker(
 
 async def get_session():
     async with AsyncSessionLocal() as session:
+        # Stamp this connection with who is making the request before any
+        # query runs on it. The audit trigger reads these as Postgres session
+        # settings, so they have to be set on the SAME connection the write
+        # will use -- which is this one, and only from here.
+        #
+        # Imported inside the function: app.services.audit imports nothing
+        # from app.db, but keeping the dependency one-way at import time means
+        # a future edit cannot turn it into a cycle.
+        from app.services.audit import apply_context
+        await apply_context(session)
         yield session

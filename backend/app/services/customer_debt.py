@@ -23,6 +23,17 @@ the two sources of debt the business actually has. It is the only place that
 answers the question, so the sales screen, the API and the printed invoice
 cannot disagree.
 
+GOODS THAT CAME BACK ARE NOT A DEBT
+-----------------------------------
+A return reduces what the customer owes. That was true in the general ledger
+all along -- `posting.post_customer_return` credits the receivable -- but this
+module computed the balance from payments alone, so the books said the debt had
+been reduced while the sales screen went on chasing the customer for goods
+sitting back in the warehouse.
+
+Credits are read from `order_credit_totals`, which is also what
+`returns_settlement` allocates against. One view, so the two cannot drift.
+
 THE INVOICE TOTAL IS NOT TOUCHED
 --------------------------------
 Prior debt is presented as a STATEMENT section alongside the invoice, with a
@@ -79,6 +90,11 @@ async def _legacy_table_exists(session: AsyncSession) -> bool:
         text("SELECT to_regclass('public.legacy_debts') IS NOT NULL"))).scalar())
 
 
+def _as_date(value):
+    """DATE or TIMESTAMPTZ, reduced to a date so the two can be compared."""
+    return value.date() if hasattr(value, "date") else value
+
+
 def _age_days(on, as_of: date) -> Optional[int]:
     if on is None:
         return None
@@ -133,6 +149,11 @@ async def outstanding_for_customer(
             SELECT so.id, so.order_number, so.order_date, so.required_date,
                    so.total_amount, so.payment_status, so.notes,
                    COALESCE(paid.amount, 0) AS paid,
+                   -- Goods that came back are not a debt. Read from
+                   -- `order_credit_totals`, the same view the settlement
+                   -- waterfall uses, so what a customer is chased for and
+                   -- what a return was credited against cannot disagree.
+                   COALESCE(cr.credited, 0) AS credited,
                    -- Scalar subquery, NOT a join. `invoices.sales_order_id`
                    -- carries no unique constraint, so an order that somehow
                    -- has two live invoices would be returned twice by a join
@@ -151,10 +172,12 @@ async def outstanding_for_customer(
                      WHERE i2.status <> 'cancelled'
                      GROUP BY i2.sales_order_id
               ) paid ON paid.sales_order_id = so.id
+              LEFT JOIN order_credit_totals cr ON cr.sales_order_id = so.id
              WHERE so.customer_id = :cid
                AND so.status <> 'cancelled'
                AND (CAST(:exclude AS uuid) IS NULL OR so.id <> CAST(:exclude AS uuid))
-               AND so.total_amount - COALESCE(paid.amount, 0) > :cent
+               AND so.total_amount - COALESCE(paid.amount, 0)
+                                   - COALESCE(cr.credited, 0) > :cent
              ORDER BY so.order_date
         """),
         {"cid": str(customer_id),
@@ -196,7 +219,8 @@ async def outstanding_for_customer(
     for r in orders:
         total = money(r.total_amount)
         paid = money(r.paid)
-        balance = money(total - paid)
+        credited = money(r.credited)
+        balance = money(total - paid - credited)
         age = _age_days(r.order_date, as_of)
         orders_outstanding += balance
         items.append({
@@ -209,13 +233,58 @@ async def outstanding_for_customer(
             "description": (r.notes or "").strip() or None,
             "original_amount": float(total),
             "paid_amount": float(paid),
+            # Shown separately rather than folded into the paid figure. A
+            # customer querying their statement needs to see that goods were
+            # sent back, not a payment they do not remember making.
+            "credited_amount": float(credited),
             "balance": float(balance),
             # Derived from the payments, not read from payment_status: the flag
             # is a cache and this is the figure the customer will dispute.
-            "status": "partial" if paid > ZERO else "unpaid",
+            "status": "partial" if (paid > ZERO or credited > ZERO) else "unpaid",
             "age_days": age,
             "aging_bucket": _bucket_for(age),
             "lines": lines_by_order.get(str(r.id), []),
+            "_balance": balance,
+        })
+
+    # ---- invoices belonging to no order --------------------------------
+    #
+    # Rolled into `orders_outstanding` rather than reported separately: to
+    # whoever is chasing the money these are the same thing as an order, and
+    # a third total on the statement would invite the question of which one
+    # to collect.
+    unlinked = (await session.execute(
+        text(UNLINKED_INVOICE_SQL
+             + " AND i.customer_id = :cid"
+             + (" AND (CAST(:exclude AS uuid) IS NULL"
+                " OR i.sales_order_id IS DISTINCT FROM CAST(:exclude AS uuid))")
+             + " ORDER BY i.invoice_date"),
+        {"cid": str(customer_id),
+         "exclude": str(exclude_order_id) if exclude_order_id else None},
+    )).fetchall()
+
+    for r in unlinked:
+        total = money(r.total_amount)
+        paid = money(r.paid)
+        balance = money(total - paid)
+        age = _age_days(r.invoice_date, as_of)
+        orders_outstanding += balance
+        items.append({
+            "kind": "INVOICE",
+            "id": str(r.id),
+            "reference": r.invoice_number,
+            "invoice_number": r.invoice_number,
+            "date": r.invoice_date.isoformat() if r.invoice_date else None,
+            "due_date": r.due_date.isoformat() if r.due_date else None,
+            "description": None,
+            "original_amount": float(total),
+            "paid_amount": float(paid),
+            "credited_amount": 0.0,
+            "balance": float(balance),
+            "status": "partial" if paid > ZERO else "unpaid",
+            "age_days": age,
+            "aging_bucket": _bucket_for(age),
+            "lines": [],
             "_balance": balance,
         })
 
@@ -282,7 +351,8 @@ async def outstanding_for_customer(
         "customer_email": customer.email,
         "customer_address": customer.address,
         "items": items,
-        "order_count": len([i for i in items if i["kind"] == "ORDER"]),
+        "order_count": len([i for i in items
+                            if i["kind"] in ("ORDER", "INVOICE")]),
         "legacy_count": len([i for i in items if i["kind"] == "LEGACY"]),
         "count": len(items),
         "orders_outstanding": orders_outstanding,
@@ -379,3 +449,261 @@ def to_floats(statement: dict) -> dict:
     if isinstance(out.get("aging"), dict):
         out["aging"] = {k: float(v) for k, v in out["aging"].items()}
     return out
+
+
+# ---------------------------------------------------------------------------
+# The same definition, asked of every customer at once
+# ---------------------------------------------------------------------------
+#
+# The per-customer query above is the definition of a debt in this system:
+#   an ORDER, minus what was PAID against it, minus what was CREDITED back,
+#   plus any LEGACY debt carried over from before the ERP.
+#
+# These two constants express that once so the debtors list, the dashboard
+# total and the printed statement cannot answer the same question differently.
+# An invoice-based version of this query is always wrong here, because
+# invoices are created lazily (receivables.ensure_invoice_for_order) and most
+# unpaid orders have no invoice row at all.
+
+ORDER_BALANCE_SQL = """
+    SELECT so.customer_id,
+           so.id,
+           so.order_number,
+           so.order_date,
+           so.required_date,
+           so.total_amount,
+           COALESCE(paid.amount, 0)  AS paid,
+           COALESCE(cr.credited, 0)  AS credited,
+           so.total_amount - COALESCE(paid.amount, 0)
+                           - COALESCE(cr.credited, 0) AS balance
+      FROM sales_orders so
+      LEFT JOIN (
+            SELECT i2.sales_order_id, SUM(p.amount) AS amount
+              FROM invoices i2
+              JOIN payments p ON p.invoice_id = i2.id
+             WHERE i2.status <> 'cancelled'
+             GROUP BY i2.sales_order_id
+      ) paid ON paid.sales_order_id = so.id
+      LEFT JOIN order_credit_totals cr ON cr.sales_order_id = so.id
+     WHERE so.status <> 'cancelled'
+       AND so.total_amount - COALESCE(paid.amount, 0)
+                           - COALESCE(cr.credited, 0) > 0.01
+"""
+
+# An invoice that belongs to no order. `ensure_invoice_for_order` always links
+# one, so these are imported or hand-raised rows -- but the money on them is
+# owed, and an order-based query alone would drop it. Included so the
+# definition is a superset of both the order-based and the invoice-based
+# queries this replaced, and nothing that was visible before can vanish.
+# How much has been paid on an unlinked invoice: whichever of the two records
+# says MORE. An order's payments always arrive as `payments` rows, because
+# that is the only path that creates them -- but an invoice that never came
+# through that path was imported with its paid figure already on it and has no
+# rows to show. Taking the larger means a customer is never chased for money
+# EITHER record says they paid. The cost is under-chasing if `paid_amount` is
+# wrong, and `receivables.reconciliation_report` exists to surface exactly
+# that disagreement.
+UNLINKED_PAID = """GREATEST(
+            COALESCE((SELECT SUM(p.amount) FROM payments p
+                       WHERE p.invoice_id = i.id), 0),
+            COALESCE(i.paid_amount, 0))"""
+
+UNLINKED_INVOICE_SQL = f"""
+    SELECT i.customer_id,
+           i.id,
+           i.invoice_number,
+           i.invoice_date,
+           i.due_date,
+           i.total_amount,
+           {UNLINKED_PAID} AS paid,
+           i.total_amount - {UNLINKED_PAID} AS balance
+      FROM invoices i
+     WHERE i.status <> 'cancelled'
+       -- Orphaned means the order does not EXIST, not that it was
+       -- cancelled. A cancelled order's invoice follows the order: treating
+       -- it as an orphan would resurrect a debt somebody deliberately
+       -- cancelled.
+       AND (i.sales_order_id IS NULL
+            OR NOT EXISTS (SELECT 1 FROM sales_orders so
+                            WHERE so.id = i.sales_order_id))
+       AND i.total_amount - {UNLINKED_PAID} > 0.01
+"""
+
+# Legacy balances come from `original_amount - paid_amount`, matching the
+# per-customer query above. NOT from the payment rows: a previous debt can be
+# opened with money already paid against it and no payment row to show for it,
+# so summing the rows would report a debt the customer has already settled.
+# `status` is ignored in both -- it is a stored flag nothing recomputes.
+LEGACY_BALANCE_SQL = """
+    SELECT ld.customer_id,
+           ld.id,
+           ld.debt_number,
+           ld.debt_date,
+           ld.due_date,
+           ld.original_amount,
+           ld.paid_amount,
+           ld.original_amount - ld.paid_amount AS balance
+      FROM legacy_debts ld
+     WHERE ld.status <> 'cancelled'
+       AND ld.original_amount - ld.paid_amount > 0.01
+"""
+
+
+async def outstanding_all_customers(
+    session: AsyncSession, *, as_of: Optional[date] = None,
+) -> list[dict]:
+    """Every customer who owes anything, by the definition above.
+
+    One row per customer, ordered by what they owe. Used by the debtors list
+    and the dashboard total, so both agree with the statement printed on the
+    customer's own invoice.
+    """
+    as_of = as_of or datetime.now(timezone.utc).date()
+
+    rows = (await session.execute(text(f"""
+        WITH orders AS (
+            SELECT customer_id, id, total_amount, paid, credited, balance,
+                   order_date, required_date
+              FROM ({ORDER_BALANCE_SQL}) AS ord
+            UNION ALL
+            -- Invoices no order accounts for. Counted here so the roll-up is
+            -- a superset of the order-based and invoice-based queries alike.
+            SELECT customer_id, id, total_amount, paid, 0::numeric AS credited,
+                   balance, invoice_date AS order_date,
+                   due_date AS required_date
+              FROM ({UNLINKED_INVOICE_SQL}) AS unlinked
+        )
+        SELECT c.id AS customer_id, c.name, c.phone, c.email, c.address,
+               COUNT(o.id)                 AS order_count,
+               COALESCE(SUM(o.total_amount), 0) AS billed,
+               COALESCE(SUM(o.paid), 0)    AS paid,
+               COALESCE(SUM(o.credited), 0) AS credited,
+               COALESCE(SUM(o.balance), 0) AS balance,
+               MIN(o.order_date)           AS oldest_date,
+               MIN(o.required_date)        AS earliest_due,
+               MAX(o.order_date)           AS newest_date
+          FROM orders o
+          JOIN customers c ON c.id = o.customer_id
+         GROUP BY c.id, c.name, c.phone, c.email, c.address
+    """))).mappings().all()
+
+    by_customer: dict[str, dict] = {}
+    for r in rows:
+        by_customer[str(r["customer_id"])] = {
+            "customer_id": str(r["customer_id"]),
+            "customer_name": r["name"],
+            "phone": r["phone"],
+            "email": r["email"],
+            "address": r["address"],
+            "order_count": int(r["order_count"] or 0),
+            "orders_billed": money(r["billed"]),
+            "orders_paid": money(r["paid"]),
+            "orders_credited": money(r["credited"]),
+            "orders_balance": money(r["balance"]),
+            "legacy_count": 0,
+            "legacy_billed": ZERO,
+            "legacy_paid": ZERO,
+            "legacy_balance": ZERO,
+            "oldest_date": r["oldest_date"],
+            "earliest_due": r["earliest_due"],
+            "newest_date": r["newest_date"],
+        }
+
+    if await _legacy_table_exists(session):
+        legacy = (await session.execute(text(f"""
+            WITH ld AS ({LEGACY_BALANCE_SQL})
+            SELECT c.id AS customer_id, c.name, c.phone, c.email, c.address,
+                   COUNT(ld.id)                       AS debt_count,
+                   COALESCE(SUM(ld.original_amount), 0) AS billed,
+                   COALESCE(SUM(ld.paid_amount), 0)   AS paid,
+                   COALESCE(SUM(ld.balance), 0)       AS balance,
+                   MIN(ld.debt_date)                  AS oldest_date,
+                   MIN(ld.due_date)                   AS earliest_due
+              FROM ld
+              JOIN customers c ON c.id = ld.customer_id
+             GROUP BY c.id, c.name, c.phone, c.email, c.address
+        """))).mappings().all()
+
+        for r in legacy:
+            cid = str(r["customer_id"])
+            entry = by_customer.get(cid)
+            if entry is None:
+                # Owes nothing but previous debt. Before this they appeared on
+                # no debtors list at all, so nobody ever chased them.
+                entry = by_customer[cid] = {
+                    "customer_id": cid,
+                    "customer_name": r["name"],
+                    "phone": r["phone"],
+                    "email": r["email"],
+                    "address": r["address"],
+                    "order_count": 0,
+                    "orders_billed": ZERO, "orders_paid": ZERO,
+                    "orders_credited": ZERO, "orders_balance": ZERO,
+                    "legacy_count": 0, "legacy_billed": ZERO,
+                    "legacy_paid": ZERO, "legacy_balance": ZERO,
+                    "oldest_date": None, "earliest_due": None,
+                    "newest_date": None,
+                }
+            entry["legacy_count"] = int(r["debt_count"] or 0)
+            entry["legacy_billed"] = money(r["billed"])
+            entry["legacy_paid"] = money(r["paid"])
+            entry["legacy_balance"] = money(r["balance"])
+            for key, value in (("oldest_date", r["oldest_date"]),
+                               ("earliest_due", r["earliest_due"])):
+                if value is not None and (entry[key] is None
+                                          or _as_date(value) < _as_date(entry[key])):
+                    entry[key] = value
+
+    out = []
+    for e in by_customer.values():
+        e["total_billed"] = money(e["orders_billed"] + e["legacy_billed"])
+        e["total_paid"] = money(e["orders_paid"] + e["legacy_paid"])
+        e["total_balance"] = money(e["orders_balance"] + e["legacy_balance"])
+        age = _age_days(e["oldest_date"], as_of)
+        e["oldest_days"] = age
+        due = _as_date(e["earliest_due"]) if e["earliest_due"] else None
+        e["is_overdue"] = bool(due and due < as_of)
+        e["days_overdue"] = (as_of - due).days if e["is_overdue"] else 0
+        for key in ("oldest_date", "earliest_due", "newest_date"):
+            e[key] = e[key].isoformat() if e[key] is not None else None
+        out.append(e)
+
+    out.sort(key=lambda e: e["total_balance"], reverse=True)
+    return out
+
+
+async def total_outstanding_breakdown(session: AsyncSession) -> dict:
+    """The company receivables figure, by book.
+
+    Deliberately NOT a sum over `outstanding_all_customers`: that joins
+    `customers` to name each debtor, and an order whose customer row is
+    missing would then be dropped from the company total. A debt does not
+    stop being owed because the customer record is incomplete, and a balance
+    sheet that quietly omits it is worse than one that cannot name who owes.
+    """
+    orders = money((await session.execute(text(f"""
+        SELECT COALESCE(SUM(balance), 0) FROM ({ORDER_BALANCE_SQL}) AS o
+    """))).scalar())
+
+    unlinked = money((await session.execute(text(f"""
+        SELECT COALESCE(SUM(balance), 0) FROM ({UNLINKED_INVOICE_SQL}) AS i
+    """))).scalar())
+
+    previous = ZERO
+    if await _legacy_table_exists(session):
+        previous = money((await session.execute(text(f"""
+            SELECT COALESCE(SUM(balance), 0) FROM ({LEGACY_BALANCE_SQL}) AS l
+        """))).scalar())
+
+    orders_total = money(orders + unlinked)
+    return {
+        "orders": orders_total,
+        "invoiced": orders_total,
+        "previous": previous,
+        "total": money(orders_total + previous),
+    }
+
+
+async def total_outstanding(session: AsyncSession) -> Decimal:
+    """What every customer owes, added up. The receivables figure."""
+    return (await total_outstanding_breakdown(session))["total"]

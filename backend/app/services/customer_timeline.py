@@ -381,11 +381,16 @@ async def summary(session: AsyncSession, *, customer_id: UUID) -> dict:
             WHERE customer_id = :i AND status <> 'cancelled')        AS last_order,
           (SELECT MIN(order_date) FROM sales_orders
             WHERE customer_id = :i AND status <> 'cancelled')        AS first_order,
-          (SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0)
-             FROM invoices
-            WHERE customer_id = :i AND status IN ('pending','partial'))
-                                                                     AS outstanding
+          -- Placeholder. What this customer owes is not asked here: it is
+          -- read below from `customer_debt`, which owns the definition.
+          0 AS unused_outstanding
     """), {"i": str(customer_id)})).mappings().first()
+
+    # The one definition of what is owed, shared with the printed statement
+    # and the debtors list. Asking it here rather than running a local query
+    # is why the screen and the invoice now agree.
+    from app.services.customer_debt import outstanding_for_customer
+    debt = await outstanding_for_customer(session, customer_id=customer_id)
 
     orders = int(row["orders"] or 0)
     lifetime = Decimal(str(row["lifetime"] or 0))
@@ -406,7 +411,9 @@ async def summary(session: AsyncSession, *, customer_id: UUID) -> dict:
         "orders": orders,
         "lifetime_value": _money(lifetime),
         "average_order": _money(average),
-        "outstanding": _money(row["outstanding"]),
+        "outstanding": _money(debt["total_outstanding"]),
+        "outstanding_invoiced": _money(debt["orders_outstanding"]),
+        "outstanding_previous": _money(debt["legacy_outstanding"]),
         "last_order": (str(row["last_order"])[:10]
                        if row["last_order"] else None),
         "days_since_last_order": days_since,

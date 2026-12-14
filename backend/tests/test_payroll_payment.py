@@ -111,6 +111,9 @@ async def engine():
         _apply(c, "m2345678901l_general_ledger.py")
         _apply(c, "o4567890123n_payroll.py")
         _apply(c, "m8901234567l_payroll_payment.py")
+        # Adds the period columns on payslips and the one-payment-per-
+        # person-per-period index.
+        _apply(c, "l2023456789k_payroll_automation.py")
         c.commit()
     seng.dispose()
     eng = create_async_engine(TEST_DB, future=True)

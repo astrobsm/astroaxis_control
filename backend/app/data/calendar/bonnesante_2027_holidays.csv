@@ -1,0 +1,22 @@
+date,weekday,name,type,confirmed
+2027-01-01,Fri,New Year's Day,public_holiday,yes
+2027-01-16,Sat,Presidential & National Assembly elections (movement restrictions likely),election,yes
+2027-02-06,Sat,Governorship & State Assembly elections (movement restrictions likely),election,yes
+2027-03-10,Wed,Eid-el-Fitr (estimated),public_holiday,estimated
+2027-03-11,Thu,Eid-el-Fitr holiday (estimated),public_holiday,estimated
+2027-03-26,Fri,Good Friday,public_holiday,yes
+2027-03-28,Sun,Easter Sunday,observance,yes
+2027-03-29,Mon,Easter Monday,public_holiday,yes
+2027-05-01,Sat,Workers' Day,public_holiday,yes
+2027-05-03,Mon,"Workers' Day (observed, if declared)",public_holiday,estimated
+2027-05-17,Mon,Eid-el-Kabir (estimated),public_holiday,estimated
+2027-05-18,Tue,Eid-el-Kabir holiday (estimated),public_holiday,estimated
+2027-06-12,Sat,Democracy Day,public_holiday,yes
+2027-06-14,Mon,"Democracy Day (observed, if declared)",public_holiday,estimated
+2027-08-15,Sun,Id-el-Maulud (estimated),public_holiday,estimated
+2027-08-16,Mon,"Id-el-Maulud (observed, if declared)",public_holiday,estimated
+2027-10-01,Fri,Independence Day,public_holiday,yes
+2027-12-25,Sat,Christmas Day,public_holiday,yes
+2027-12-26,Sun,Boxing Day,public_holiday,yes
+2027-12-27,Mon,Christmas Day (observed),public_holiday,estimated
+2027-12-28,Tue,Boxing Day (observed),public_holiday,estimated

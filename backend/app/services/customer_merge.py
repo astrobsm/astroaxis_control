@@ -304,3 +304,88 @@ async def history(session: AsyncSession, *, customer_id: UUID) -> list:
              "actor_name": r["actor_name"],
              "at": r["created_at"].isoformat() if r["created_at"] else None}
             for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Before a record exists: looking, at the moment of entry
+# ---------------------------------------------------------------------------
+#
+# The same three rules the duplicate list uses, asked of ONE prospective
+# customer instead of the whole book. Catching it here is the cheap moment:
+# afterwards the duplicate has orders on it and combining them is a merge,
+# which is permanent and somebody's afternoon.
+
+
+async def look_alikes(
+    session: AsyncSession, *, name: Optional[str] = None,
+    phone: Optional[str] = None, email: Optional[str] = None,
+    exclude_id=None,
+) -> list:
+    """Existing customers that look like the one being entered.
+
+    Same rules as the duplicate list, so what is shown at entry and what is
+    shown later cannot disagree:
+
+      * same phone, by the last ten digits -- which matches a Nigerian number
+        however it was typed;
+      * same email, ignoring case;
+      * same name in any word order.
+
+    Merged-away records are excluded: they are not customers any more, and
+    offering one would invite somebody to "use the existing" and undo a merge.
+    """
+    key_phone = normalise_phone(phone)
+    key_name = normalise_name(name)
+    key_email = (email or "").strip().lower() or None
+    if not any((key_phone, key_name, key_email)):
+        return []
+
+    rows = (await session.execute(text("""
+        SELECT c.id, c.name, c.customer_code, c.phone, c.email, c.address,
+               c.is_active, c.created_at,
+               (SELECT COUNT(*) FROM sales_orders so
+                 WHERE so.customer_id = c.id AND so.status <> 'cancelled')
+                   AS orders,
+               (SELECT COALESCE(SUM(so.total_amount), 0) FROM sales_orders so
+                 WHERE so.customer_id = c.id AND so.status <> 'cancelled')
+                   AS value,
+               (SELECT MAX(so.order_date) FROM sales_orders so
+                 WHERE so.customer_id = c.id AND so.status <> 'cancelled')
+                   AS last_order
+          FROM customers c
+         WHERE c.merged_into_id IS NULL
+           AND (CAST(:x AS uuid) IS NULL OR c.id <> CAST(:x AS uuid))
+    """), {"x": str(exclude_id) if exclude_id else None})).mappings().all()
+
+    out = []
+    for r in rows:
+        why = []
+        if key_phone and normalise_phone(r["phone"]) == key_phone:
+            why.append("same phone number")
+        if key_email and (r["email"] or "").strip().lower() == key_email:
+            why.append("same email address")
+        if key_name and normalise_name(r["name"]) == key_name:
+            why.append("same name")
+        if not why:
+            continue
+        out.append({
+            "customer_id": str(r["id"]),
+            "name": r["name"],
+            "customer_code": r["customer_code"],
+            "phone": r["phone"],
+            "email": r["email"],
+            "address": r["address"],
+            "is_active": bool(r["is_active"]),
+            "orders": int(r["orders"] or 0),
+            "value": float(r["value"] or 0),
+            "last_order": (r["last_order"].isoformat()
+                           if r["last_order"] else None),
+            "created_at": (r["created_at"].isoformat()
+                           if r["created_at"] else None),
+            "reasons": why,
+        })
+
+    # The record with the most history first: if one of these is the real
+    # customer, it is usually the one already carrying the orders.
+    out.sort(key=lambda c: (-c["orders"], -c["value"], c["name"] or ""))
+    return out
